@@ -1228,6 +1228,404 @@ function beautifyHTML() { if (typeof html_beautify !== 'undefined' && htmlEditor
 function beautifyCSS() { if (typeof css_beautify !== 'undefined' && cssEditor) { cssEditor.setValue(css_beautify(cssEditor.getValue(), { indent_size: 2 })); } else { alert('CSS美化库或编辑器未加载！'); }}
 function beautifyJS() { if (typeof js_beautify !== 'undefined' && jsEditor) { jsEditor.setValue(js_beautify(jsEditor.getValue(), { indent_size: 2, space_in_empty_paren: true })); } else { alert('JavaScript美化库或编辑器未加载！'); }}
 
+// --- 导出功能 ---
+/**
+ * 导出为PPTX
+ */
+async function exportToPPTX() {
+    console.log('[导出] 开始导出PPTX');
+    
+    // 检查编辑器是否已初始化
+    if (!htmlEditor || !cssEditor || !jsEditor) {
+        alert('编辑器尚未完全加载，请稍后再试');
+        return;
+    }
+    
+    const exportProgress = showExportProgress('正在生成PPTX文件，请稍候...');
+    
+    try {
+        const requestData = {
+            html: htmlEditor.getValue(),
+            css: cssEditor.getValue(),
+            js: jsEditor.getValue(),
+            options: {}
+        };
+        
+        // 检查内容是否为空
+        if (!requestData.html.trim()) {
+            hideExportProgress(exportProgress);
+            alert('HTML内容不能为空，请输入一些内容后再导出');
+            return;
+        }
+        
+        console.log('[导出] 发送PPTX导出请求');
+        const response = await fetch('/api/export/pptx', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(requestData)
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            console.log('[导出] PPTX导出成功:', result);
+            hideExportProgress(exportProgress);
+            
+            // 显示成功消息
+            showExportSuccess('PPTX文件生成成功！', result.downloadUrl, result.filename);
+            
+            // 自动下载
+            downloadFile(result.downloadUrl, result.filename);
+            
+        } else {
+            throw new Error(result.message || result.error || 'PPTX导出失败');
+        }
+        
+    } catch (error) {
+        console.error('[导出] PPTX导出失败:', error);
+        hideExportProgress(exportProgress);
+        showExportError('PPTX导出失败', error.message);
+    }
+}
+
+/**
+ * 导出为PDF
+ */
+async function exportToPDF() {
+    console.log('[导出] 开始导出PDF');
+    
+    // 检查编辑器是否已初始化
+    if (!htmlEditor || !cssEditor || !jsEditor) {
+        alert('编辑器尚未完全加载，请稍后再试');
+        return;
+    }
+    
+    const exportProgress = showExportProgress('正在生成PDF文件，请稍候...');
+    
+    try {
+        const requestData = {
+            html: htmlEditor.getValue(),
+            css: cssEditor.getValue(),
+            js: jsEditor.getValue(),
+            options: {
+                format: 'A4',
+                margin: {
+                    top: '1cm',
+                    right: '1cm',
+                    bottom: '1cm',
+                    left: '1cm'
+                },
+                printBackground: true
+            }
+        };
+        
+        // 检查内容是否为空
+        if (!requestData.html.trim()) {
+            hideExportProgress(exportProgress);
+            alert('HTML内容不能为空，请输入一些内容后再导出');
+            return;
+        }
+        
+        console.log('[导出] 发送PDF导出请求');
+        const response = await fetch('/api/export/pdf', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(requestData)
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+            console.log('[导出] PDF导出成功:', result);
+            hideExportProgress(exportProgress);
+            
+            // 显示成功消息
+            showExportSuccess('PDF文件生成成功！', result.downloadUrl, result.filename);
+            
+            // 自动下载
+            downloadFile(result.downloadUrl, result.filename);
+            
+        } else {
+            throw new Error(result.message || result.error || 'PDF导出失败');
+        }
+        
+    } catch (error) {
+        console.error('[导出] PDF导出失败:', error);
+        hideExportProgress(exportProgress);
+        showExportError('PDF导出失败', error.message);
+    }
+}
+
+/**
+ * 显示导出进度
+ */
+function showExportProgress(message) {
+    const progressOverlay = document.createElement('div');
+    progressOverlay.className = 'export-progress-overlay';
+    progressOverlay.innerHTML = `
+        <div class="export-progress-content">
+            <div class="export-progress-spinner"></div>
+            <div class="export-progress-message">${message}</div>
+            <div class="export-progress-details">正在处理您的内容，可能需要几秒钟时间...</div>
+        </div>
+    `;
+    
+    // 添加样式
+    progressOverlay.style.cssText = `
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background-color: rgba(0, 0, 0, 0.7);
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        z-index: 9999;
+        opacity: 0;
+        transition: opacity 0.3s ease;
+    `;
+    
+    const progressContent = progressOverlay.querySelector('.export-progress-content');
+    progressContent.style.cssText = `
+        background: white;
+        padding: 40px;
+        border-radius: 8px;
+        text-align: center;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+        max-width: 400px;
+        margin: 20px;
+    `;
+    
+    const spinner = progressOverlay.querySelector('.export-progress-spinner');
+    spinner.style.cssText = `
+        width: 50px;
+        height: 50px;
+        border: 5px solid #f3f3f3;
+        border-top: 5px solid #1A73E8;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+        margin: 0 auto 20px;
+    `;
+    
+    const message_el = progressOverlay.querySelector('.export-progress-message');
+    message_el.style.cssText = `
+        font-size: 18px;
+        font-weight: 500;
+        color: #333;
+        margin-bottom: 10px;
+    `;
+    
+    const details = progressOverlay.querySelector('.export-progress-details');
+    details.style.cssText = `
+        font-size: 14px;
+        color: #666;
+    `;
+    
+    // 添加动画样式
+    if (!document.querySelector('#export-spinner-animation')) {
+        const style = document.createElement('style');
+        style.id = 'export-spinner-animation';
+        style.textContent = `
+            @keyframes spin {
+                0% { transform: rotate(0deg); }
+                100% { transform: rotate(360deg); }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+    
+    document.body.appendChild(progressOverlay);
+    
+    // 触发淡入动画
+    setTimeout(() => {
+        progressOverlay.style.opacity = '1';
+    }, 10);
+    
+    return progressOverlay;
+}
+
+/**
+ * 隐藏导出进度
+ */
+function hideExportProgress(progressOverlay) {
+    if (progressOverlay && progressOverlay.parentNode) {
+        progressOverlay.style.opacity = '0';
+        setTimeout(() => {
+            if (progressOverlay.parentNode) {
+                progressOverlay.parentNode.removeChild(progressOverlay);
+            }
+        }, 300);
+    }
+}
+
+/**
+ * 显示导出成功消息
+ */
+function showExportSuccess(message, downloadUrl, filename) {
+    showNotification(message, 'success', {
+        action: {
+            text: '打开文件',
+            callback: () => window.open(downloadUrl, '_blank')
+        }
+    });
+}
+
+/**
+ * 显示导出错误消息
+ */
+function showExportError(title, message) {
+    showNotification(`${title}: ${message}`, 'error');
+}
+
+/**
+ * 下载文件
+ */
+function downloadFile(url, filename) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    
+    console.log(`[导出] 开始下载文件: ${filename}`);
+}
+
+/**
+ * 显示通知消息
+ */
+function showNotification(message, type = 'info', options = {}) {
+    const notification = document.createElement('div');
+    notification.className = `export-notification export-notification-${type}`;
+    
+    const iconMap = {
+        success: 'check_circle',
+        error: 'error',
+        warning: 'warning',
+        info: 'info'
+    };
+    
+    const colorMap = {
+        success: '#4CAF50',
+        error: '#F44336',
+        warning: '#FF9800',
+        info: '#2196F3'
+    };
+    
+    notification.innerHTML = `
+        <div class="export-notification-content">
+            <i class="material-icons export-notification-icon">${iconMap[type] || 'info'}</i>
+            <span class="export-notification-message">${message}</span>
+            ${options.action ? `<button class="export-notification-action">${options.action.text}</button>` : ''}
+            <button class="export-notification-close">&times;</button>
+        </div>
+    `;
+    
+    // 添加样式
+    notification.style.cssText = `
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        background: white;
+        border-radius: 8px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+        z-index: 10000;
+        opacity: 0;
+        transform: translateX(100%);
+        transition: all 0.3s ease;
+        max-width: 400px;
+        border-left: 4px solid ${colorMap[type]};
+    `;
+    
+    const content = notification.querySelector('.export-notification-content');
+    content.style.cssText = `
+        display: flex;
+        align-items: center;
+        padding: 16px;
+        gap: 12px;
+    `;
+    
+    const icon = notification.querySelector('.export-notification-icon');
+    icon.style.cssText = `
+        color: ${colorMap[type]};
+        font-size: 24px;
+        flex-shrink: 0;
+    `;
+    
+    const messageEl = notification.querySelector('.export-notification-message');
+    messageEl.style.cssText = `
+        flex: 1;
+        font-size: 14px;
+        color: #333;
+        line-height: 1.4;
+    `;
+    
+    const closeBtn = notification.querySelector('.export-notification-close');
+    closeBtn.style.cssText = `
+        background: none;
+        border: none;
+        font-size: 20px;
+        color: #999;
+        cursor: pointer;
+        padding: 0;
+        width: 24px;
+        height: 24px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    `;
+    
+    if (options.action) {
+        const actionBtn = notification.querySelector('.export-notification-action');
+        actionBtn.style.cssText = `
+            background: ${colorMap[type]};
+            color: white;
+            border: none;
+            padding: 6px 12px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            margin-right: 8px;
+        `;
+        actionBtn.onclick = options.action.callback;
+    }
+    
+    // 关闭按钮事件
+    closeBtn.onclick = () => {
+        notification.style.opacity = '0';
+        notification.style.transform = 'translateX(100%)';
+        setTimeout(() => {
+            if (notification.parentNode) {
+                notification.parentNode.removeChild(notification);
+            }
+        }, 300);
+    };
+    
+    document.body.appendChild(notification);
+    
+    // 触发动画
+    setTimeout(() => {
+        notification.style.opacity = '1';
+        notification.style.transform = 'translateX(0)';
+    }, 10);
+    
+    // 自动关闭
+    setTimeout(() => {
+        if (notification.parentNode) {
+            closeBtn.click();
+        }
+    }, type === 'error' ? 8000 : 5000);
+    
+    return notification;
+}
+
 function loadLayoutPreferences() {
     const savedLayout = localStorage.getItem('layoutPreferences');
     if (savedLayout) {

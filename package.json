@@ -1,23 +1,36 @@
 {
   "name": "material-html-editor",
   "version": "1.0.0",
-  "description": "Material Design HTML编辑器，支持本地文件预览和部署",
+  "description": "一个现代化的HTML编辑器，支持实时预览和在线部署功能",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js"
   },
   "dependencies": {
+    "express": "^4.18.2",
     "cors": "^2.8.5",
     "dotenv": "^16.3.1",
-    "express": "^4.18.2"
+    "pptxgenjs": "^3.12.0",
+    "puppeteer": "^21.6.1",
+    "jsdom": "^23.0.1",
+    "sharp": "^0.33.2",
+    "node-fetch": "^2.7.0",
+    "fs-extra": "^11.1.1",
+    "path": "^0.12.7",
+    "uuid": "^9.0.1"
   },
   "devDependencies": {
     "nodemon": "^3.0.1"
   },
-  "engines": {
-    "node": ">=14.0.0"
-  },
-  "author": "",
+  "keywords": [
+    "html",
+    "editor",
+    "preview",
+    "pptx",
+    "pdf",
+    "export"
+  ],
+  "author": "PROWORK团队",
   "license": "MIT"
-} 
+}

@@ -611,6 +611,241 @@ app.get('/api/cdn-reference', (req, res) => {
   res.sendFile(path.join(__dirname, 'china_cdn_reference.html'));
 });
 
+// ======== 导出功能API ========
+const HTMLContentExtractor = require('./export/html-content-extractor');
+const AssetProcessor = require('./export/asset-processor');
+const HTMLtoPPTXConverter = require('./export/html-to-pptx');
+const EnhancedHTMLtoPPTXConverter = require('./export/html-to-pptx-enhanced');
+const PuppeteerHTMLtoPPTXConverter = require('./export/html-to-pptx-puppeteer');
+const HTMLtoPDFConverter = require('./export/html-to-pdf');
+
+const contentExtractor = new HTMLContentExtractor();
+const assetProcessor = new AssetProcessor('./temp', './uploads');
+const pptxConverter = new HTMLtoPPTXConverter();
+const enhancedPptxConverter = new EnhancedHTMLtoPPTXConverter();
+const puppeteerPptxConverter = new PuppeteerHTMLtoPPTXConverter();
+const pdfConverter = new HTMLtoPDFConverter();
+
+// PPTX导出API
+app.post('/api/export/pptx', async (req, res) => {
+  console.log('[API] 收到PPTX导出请求');
+  
+  try {
+    const { html, css, js, options = {} } = req.body;
+    
+    if (!html || !html.trim()) {
+      return res.status(400).json({
+        success: false,
+        error: 'HTML内容不能为空'
+      });
+    }
+    
+    // 1. 组合完整HTML
+    const fullHTML = contentExtractor.combineContent(html, css || '', js || '');
+    const cleanedHTML = contentExtractor.cleanHtmlForExport(fullHTML);
+    
+    // 2. 处理资源（图片等）
+    console.log('[API] 正在处理资源...');
+    const assetResult = await assetProcessor.processAssets(cleanedHTML);
+    
+    if (assetResult.errors.length > 0) {
+      console.warn('[API] 资源处理警告:', assetResult.errors);
+    }
+    
+    // 3. 转换为PPTX
+    console.log('[API] 正在转换为PPTX...');
+    const timestamp = Date.now();
+    const filename = `export_${timestamp}.pptx`;
+    const outputPath = path.join('./uploads', filename);
+    
+    await puppeteerPptxConverter.convert(assetResult.html, outputPath);
+    
+    // 4. 清理临时文件
+    const tempFiles = assetResult.processedImages.map(img => img.localPath);
+    setTimeout(() => {
+      assetProcessor.cleanupTempFiles(tempFiles);
+    }, 5000); // 5秒后清理
+    
+    // 5. 返回结果
+    res.json({
+      success: true,
+      downloadUrl: `/preview/${filename}`,
+      filename: filename,
+      message: 'PPTX文件生成成功',
+      processedImages: assetResult.processedImages.length,
+      warnings: assetResult.errors
+    });
+    
+  } catch (error) {
+    console.error('[API] PPTX导出失败:', error);
+    res.status(500).json({
+      success: false,
+      error: 'PPTX导出失败',
+      message: error.message
+    });
+  }
+});
+
+// PDF导出API
+app.post('/api/export/pdf', async (req, res) => {
+  console.log('[API] 收到PDF导出请求');
+  
+  try {
+    const { html, css, js, options = {} } = req.body;
+    
+    if (!html || !html.trim()) {
+      return res.status(400).json({
+        success: false,
+        error: 'HTML内容不能为空'
+      });
+    }
+    
+    // 1. 组合完整HTML
+    const fullHTML = contentExtractor.combineContent(html, css || '', js || '');
+    const cleanedHTML = contentExtractor.cleanHtmlForExport(fullHTML);
+    
+    // 2. 处理资源（图片等）
+    console.log('[API] 正在处理资源...');
+    const assetResult = await assetProcessor.processAssets(cleanedHTML);
+    
+    if (assetResult.errors.length > 0) {
+      console.warn('[API] 资源处理警告:', assetResult.errors);
+    }
+    
+    // 3. 设置PDF选项
+    const pdfOptions = {
+      format: options.format || 'A4',
+      margin: options.margin || {
+        top: '1cm',
+        right: '1cm',
+        bottom: '1cm',
+        left: '1cm'
+      },
+      printBackground: true,
+      displayHeaderFooter: options.displayHeaderFooter || false,
+      ...options
+    };
+    
+    // 4. 转换为PDF
+    console.log('[API] 正在转换为PDF...');
+    const timestamp = Date.now();
+    const filename = `export_${timestamp}.pdf`;
+    const outputPath = path.join('./uploads', filename);
+    
+    await pdfConverter.convert(assetResult.html, outputPath, pdfOptions);
+    
+    // 5. 清理临时文件
+    const tempFiles = assetResult.processedImages.map(img => img.localPath);
+    setTimeout(() => {
+      assetProcessor.cleanupTempFiles(tempFiles);
+    }, 5000); // 5秒后清理
+    
+    // 6. 返回结果
+    res.json({
+      success: true,
+      downloadUrl: `/preview/${filename}`,
+      filename: filename,
+      message: 'PDF文件生成成功',
+      processedImages: assetResult.processedImages.length,
+      warnings: assetResult.errors
+    });
+    
+  } catch (error) {
+    console.error('[API] PDF导出失败:', error);
+    res.status(500).json({
+      success: false,
+      error: 'PDF导出失败',
+      message: error.message
+    });
+  }
+});
+
+// 获取导出模板列表API
+app.get('/api/export/templates', (req, res) => {
+  try {
+    const pdfTemplates = {
+      'standard': {
+        name: '标准格式',
+        description: 'A4纵向，标准页边距',
+        format: 'A4',
+        margin: { top: '2cm', right: '2cm', bottom: '2cm', left: '2cm' }
+      },
+      'compact': {
+        name: '紧凑格式',
+        description: 'A4纵向，窄页边距',
+        format: 'A4',
+        margin: { top: '1cm', right: '1cm', bottom: '1cm', left: '1cm' }
+      },
+      'landscape': {
+        name: '横向格式',
+        description: 'A4横向布局',
+        format: 'A4',
+        landscape: true,
+        margin: { top: '1.5cm', right: '1.5cm', bottom: '1.5cm', left: '1.5cm' }
+      },
+      'letter': {
+        name: 'Letter格式',
+        description: '美式Letter尺寸',
+        format: 'Letter',
+        margin: { top: '1in', right: '1in', bottom: '1in', left: '1in' }
+      }
+    };
+    
+    res.json({
+      success: true,
+      pdfTemplates: pdfTemplates,
+      pptxTemplates: {
+        'default': {
+          name: '默认模板',
+          description: '16:9标准演示比例',
+          slideWidth: 10,
+          slideHeight: 7.5
+        }
+      }
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: '获取模板列表失败',
+      message: error.message
+    });
+  }
+});
+
+// 导出状态检查API
+app.get('/api/export/status/:filename', (req, res) => {
+  try {
+    const filename = req.params.filename;
+    const filePath = path.join('./uploads', filename);
+    
+    if (fs.existsSync(filePath)) {
+      const stats = fs.statSync(filePath);
+      res.json({
+        success: true,
+        exists: true,
+        filename: filename,
+        size: stats.size,
+        created: stats.birthtime,
+        downloadUrl: `/preview/${filename}`
+      });
+    } else {
+      res.json({
+        success: true,
+        exists: false,
+        filename: filename
+      });
+    }
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: '检查文件状态失败',
+      message: error.message
+    });
+  }
+});
+
+// ======== 导出功能API结束 ========
+
 // 启动服务器
 app.listen(PORT, () => {
   console.log(`服务器运行在 http://localhost:${PORT}`);

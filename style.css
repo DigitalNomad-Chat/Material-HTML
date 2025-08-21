@@ -351,6 +351,24 @@ body.resizing .splitter-vertical {
     background-color: rgba(26,115,232,0.1);
 }
 
+/* 导出按钮样式 */
+.export-btn {
+    background-color: #FF6B35 !important;
+    color: white !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    transition: background-color 0.2s ease, transform 0.1s ease;
+}
+.export-btn:hover {
+    background-color: #E55A2B !important;
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-elevation-4dp);
+}
+.export-btn .material-icons {
+    font-size: 18px;
+}
+
 /* 添加拖动时的性能优化样式 */
 .resizing .editor-pane,
 .resizing .preview-pane {
