@@ -21,32 +21,44 @@ function ensureUploadDirectory() {
 }
 
 // 生成随机文件名
-function generateFileName(originalName) {
+function generateFileName(originalName, fileType = 'html') {
   const timestamp = Date.now();
   const randomStr = crypto.randomBytes(8).toString('hex');
-  const ext = path.extname(originalName || 'index.html') || '.html';
-  return `site_${timestamp}_${randomStr}${ext}`;
+  const ext = path.extname(originalName || (fileType === 'image' ? '.png' : '.html'));
+  
+  // 根据文件类型设置不同的前缀
+  const prefix = fileType === 'image' ? 'img' : 'site';
+  
+  return `${prefix}_${timestamp}_${randomStr}${ext}`;
 }
 
-// 保存HTML内容到本地文件
-async function saveFile(content, filename) {
+// 保存文件到本地（支持HTML和图片等）
+async function saveFile(content, filename, fileType = 'html') {
   ensureUploadDirectory();
   
   // 生成随机文件名(如果未提供)
   if (!filename) {
-    filename = generateFileName('index.html');
+    filename = generateFileName(null, fileType);
   }
   
   const filePath = path.join(config.uploadDir, filename);
   
-  // 写入文件
-  await fs.promises.writeFile(filePath, content, 'utf8');
+  // 根据文件类型选择写入方式
+  if (fileType === 'image' && Buffer.isBuffer(content)) {
+    // 图片文件使用二进制写入
+    await fs.promises.writeFile(filePath, content);
+  } else {
+    // HTML等文本文件使用UTF-8编码
+    await fs.promises.writeFile(filePath, content, 'utf8');
+  }
   
   // 记录创建时间(用于后续清理)
   const metadata = {
     createdAt: Date.now(),
     expiresAt: Date.now() + config.maxAge,
-    originalName: filename
+    originalName: filename,
+    fileType: fileType,
+    autoDelete: true // 标记为自动删除
   };
   
   // 将元数据保存在隐藏文件中
@@ -68,7 +80,9 @@ async function saveFile(content, filename) {
   return {
     key: filename,
     url: url,
-    expiresAt: new Date(metadata.expiresAt).toISOString()
+    fileType: fileType,
+    expiresAt: new Date(metadata.expiresAt).toISOString(),
+    expiresInHours: Math.round(config.maxAge / (1000 * 60 * 60)) // 过期小时数
   };
 }
 
@@ -203,35 +217,93 @@ async function cleanupExpiredFiles() {
   }
 }
 
-// 处理上传请求
+// 处理上传请求（支持HTML内容和图片文件）
 async function handleServerUpload(req, res) {
   try {
-    // 获取请求中的内容和文件名
-    const { content, filename } = req.body;
-    
-    if (!content) {
-      return res.status(400).json({
-        error: '参数错误',
-        message: '缺少文件内容'
-      });
+    // 检查是否是multipart/form-data（文件上传）
+    if (req.files && req.files.file) {
+      // 处理文件上传（图片等）
+      return await handleFileUpload(req, res);
+    } else {
+      // 处理HTML内容上传
+      return await handleContentUpload(req, res);
     }
-    
-    // 生成随机文件名(如果未提供)
-    const targetFilename = filename || generateFileName('index.html');
-    
-    // 保存文件
-    const result = await saveFile(content, targetFilename);
-    
-    // 返回上传结果
-    return res.json(result);
-    
   } catch (error) {
-    console.error('上传文件失败:', error);
+    console.error('上传失败:', error);
     return res.status(500).json({
       error: '服务器内部错误',
       message: error.message
     });
   }
+}
+
+// 处理HTML内容上传
+async function handleContentUpload(req, res) {
+  const { content, filename, type } = req.body;
+  
+  if (!content) {
+    return res.status(400).json({
+      error: '参数错误',
+      message: '缺少文件内容'
+    });
+  }
+  
+  // 生成随机文件名(如果未提供)
+  const targetFilename = filename || generateFileName('index.html', 'html');
+  
+  // 保存文件
+  const result = await saveFile(content, targetFilename, 'html');
+  
+  // 返回上传结果
+  return res.json(result);
+}
+
+// 处理文件上传（图片等）
+async function handleFileUpload(req, res) {
+  const file = req.files.file;
+  const fileType = req.body.type || 'image';
+  
+  if (!file) {
+    return res.status(400).json({
+      error: '参数错误', 
+      message: '缺少上传文件'
+    });
+  }
+  
+  // 验证文件类型
+  if (fileType === 'image') {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+    if (!allowedTypes.includes(file.mimetype)) {
+      return res.status(400).json({
+        error: '文件类型错误',
+        message: '仅支持 JPG, PNG, GIF, WebP 格式的图片'
+      });
+    }
+    
+    // 限制文件大小（例如5MB）
+    const maxSize = 5 * 1024 * 1024; // 5MB
+    if (file.size > maxSize) {
+      return res.status(400).json({
+        error: '文件过大',
+        message: '图片文件大小不能超过5MB'
+      });
+    }
+  }
+  
+  // 生成文件名
+  const targetFilename = generateFileName(file.name, fileType);
+  
+  // 保存文件
+  const result = await saveFile(file.data, targetFilename, fileType);
+  
+  // 添加文件信息
+  result.originalName = file.name;
+  result.size = file.size;
+  result.mimetype = file.mimetype;
+  
+  console.log(`[文件上传] 已保存${fileType}文件: ${targetFilename} (${Math.round(file.size/1024)}KB)`);
+  
+  return res.json(result);
 }
 
 // 获取文件信息请求

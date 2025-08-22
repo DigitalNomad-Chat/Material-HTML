@@ -13,6 +13,7 @@ const path = require('path');
 const cors = require('cors');
 const crypto = require('crypto');
 const fs = require('fs');
+const fileUpload = require('express-fileupload');
 const localStorageHandler = require('./local-storage-handler');
 
 const app = express();
@@ -93,6 +94,15 @@ app.use(cors());
 // 解析JSON请求体
 app.use(express.json({limit: '50mb'}));
 app.use(express.urlencoded({extended: true, limit: '50mb'}));
+
+// 文件上传中间件
+app.use(fileUpload({
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB 限制
+  abortOnLimit: true,
+  responseOnLimit: '文件过大，最大支持50MB',
+  useTempFiles: false, // 使用内存存储
+  tempFileDir: undefined
+}));
 
 // 提供静态文件服务
 app.use(express.static(path.join(__dirname)));

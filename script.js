@@ -765,6 +765,11 @@ function saveContentToLocalStorage() {
 
 function checkAndPromptToClearDefaults() {
     if (conditionalClearDialogShown || !htmlEditor || !cssEditor || !jsEditor) return;
+    
+    // 如果正在可视化编辑模式或正在同步，跳过检测
+    if (window.visualEditor && (window.visualEditor.isEditMode || window.visualEditor.isSyncing)) {
+        return;
+    }
 
     const contents = {
         html: htmlEditor.getValue(), css: cssEditor.getValue(), js: jsEditor.getValue()
@@ -1517,6 +1522,1437 @@ function setupVerticalSplitter() {
     });
 }
 
+// --- Visual Editor Implementation ---
+class VisualEditor {
+    constructor() {
+        this.isEditMode = false;
+        this.observer = null;
+        this.previewDoc = null;
+        this.originalHTML = '';
+        this.editModeStyles = '';
+        this.draggedElement = null;
+        this.dragPlaceholder = null;
+        this.selectedImage = null;
+        this.imageOverlay = null;
+        this.contextMenu = null;
+        this.setupEditModeStyles();
+    }
+    
+    setupEditModeStyles() {
+        this.editModeStyles = `
+            <style id="visual-edit-styles">
+                /* 只对可编辑元素应用编辑样式，不影响全局 */
+                [data-editable]:hover { 
+                    outline: 1px dashed #1A73E8 !important; 
+                    outline-offset: 2px !important;
+                    transition: outline 0.2s ease !important;
+                }
+                [contenteditable="true"] {
+                    min-height: 20px !important;
+                    outline: 2px solid #1A73E8 !important;
+                    outline-offset: 2px !important;
+                    background-color: rgba(26, 115, 232, 0.05) !important;
+                    cursor: text !important;
+                }
+                [contenteditable="true"]:focus {
+                    outline: 2px solid #1A73E8 !important;
+                    outline-offset: 2px !important;
+                    background-color: rgba(26, 115, 232, 0.1) !important;
+                }
+                img[data-editable], video[data-editable], iframe[data-editable] {
+                    cursor: pointer !important;
+                    border: 2px solid transparent !important;
+                    transition: border 0.2s ease !important;
+                }
+                img[data-editable]:hover, video[data-editable]:hover, iframe[data-editable]:hover {
+                    border: 2px solid #1A73E8 !important;
+                }
+                .visual-edit-selected {
+                    outline: 2px solid #1A73E8 !important;
+                    outline-offset: 2px !important;
+                }
+                /* 编辑模式指示器 */
+                body::before {
+                    content: "✏️ 编辑模式";
+                    position: fixed;
+                    top: 10px;
+                    left: 10px;
+                    background: rgba(26, 115, 232, 0.9);
+                    color: white;
+                    padding: 4px 8px;
+                    border-radius: 4px;
+                    font-size: 12px;
+                    z-index: 9999;
+                    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+                }
+            </style>
+        `;
+    }
+    
+    toggleEditMode() {
+        if (!this.isEditMode) {
+            this.enableEditMode();
+        } else {
+            this.saveAndDisableEditMode();
+        }
+    }
+    
+    saveAndDisableEditMode() {
+        // 保存更改到代码区
+        this.syncToCode();
+        
+        // 重置未保存状态
+        this.hasUnsavedChanges = false;
+        
+        // 退出编辑模式
+        this.disableEditMode();
+    }
+    
+    enableEditMode() {
+        const previewPane = document.getElementById('previewPane');
+        const previewFrame = document.getElementById('preview-frame');
+        
+        if (!previewFrame.contentDocument) {
+            alert('预览内容还未加载完成，请稍后再试');
+            return;
+        }
+        
+        this.previewDoc = previewFrame.contentDocument;
+        this.originalHTML = htmlEditor.getValue();
+        this.hasUnsavedChanges = false;
+        
+        // 禁用预览区的JavaScript
+        this.disablePreviewJS();
+        
+        // 添加编辑模式样式
+        previewPane.classList.add('edit-mode');
+        
+        // 注入编辑样式到预览文档
+        const head = this.previewDoc.head;
+        head.insertAdjacentHTML('beforeend', this.editModeStyles);
+        
+        // 使元素可编辑
+        this.makeElementsEditable();
+        
+        // 添加事件监听
+        this.addEventListeners();
+        
+        // 开始监听DOM变化
+        this.startObserver();
+        
+        // 更新按钮状态
+        this.updateEditButton(true);
+        
+        this.isEditMode = true;
+        
+        // 显示提示信息
+        this.showEditTips();
+    }
+    
+    disableEditMode() {
+        const previewPane = document.getElementById('previewPane');
+        
+        // 恢复JavaScript功能
+        this.enablePreviewJS();
+        
+        // 移除编辑模式样式
+        previewPane.classList.remove('edit-mode');
+        
+        // 移除编辑样式
+        const editStyles = this.previewDoc.getElementById('visual-edit-styles');
+        if (editStyles) editStyles.remove();
+        
+        // 移除contenteditable属性
+        this.removeEditableAttributes();
+        
+        // 停止监听
+        this.stopObserver();
+        
+        // 移除事件监听
+        this.removeEventListeners();
+        
+        // 更新按钮状态
+        this.updateEditButton(false);
+        
+        this.isEditMode = false;
+    }
+    
+    makeElementsEditable() {
+        // 使文本元素可编辑
+        const textElements = this.previewDoc.querySelectorAll('h1, h2, h3, h4, h5, h6, p, span, div:not([data-no-edit]), a, li, td, th');
+        textElements.forEach(el => {
+            // 跳过包含其他元素的容器
+            if (el.children.length === 0 || this.isTextOnlyContainer(el)) {
+                el.setAttribute('contenteditable', 'true');
+                el.setAttribute('data-editable', 'text');
+                // 移除自动同步，改为手动保存
+                // el.addEventListener('blur', () => this.syncToCode());
+            } else {
+                // 对于容器元素，只添加可视化标记，不设置contenteditable
+                el.setAttribute('data-editable', 'container');
+            }
+        });
+        
+        // 为图片添加可编辑标记
+        const images = this.previewDoc.querySelectorAll('img');
+        images.forEach(img => {
+            img.setAttribute('data-editable', 'image');
+        });
+        
+        // 为所有可移动元素添加拖放功能
+        this.setupDragAndDrop();
+        
+        // 为图片添加高级编辑功能
+        this.setupImageEditing();
+        
+        // 添加图片上传区域
+        this.addImageUploadArea();
+    }
+    
+    isTextOnlyContainer(element) {
+        // 检查元素是否只包含文本和内联元素
+        const inlineElements = ['span', 'a', 'strong', 'em', 'b', 'i', 'code', 'small'];
+        return Array.from(element.children).every(child => 
+            inlineElements.includes(child.tagName.toLowerCase())
+        );
+    }
+    
+    removeEditableAttributes() {
+        const editableElements = this.previewDoc.querySelectorAll('[contenteditable="true"]');
+        editableElements.forEach(el => {
+            el.removeAttribute('contenteditable');
+        });
+        
+        // 移除编辑标记
+        const markedElements = this.previewDoc.querySelectorAll('[data-editable]');
+        markedElements.forEach(el => {
+            el.removeAttribute('data-editable');
+        });
+    }
+    
+    addEventListeners() {
+        // 添加选择监听
+        this.previewDoc.addEventListener('click', this.handleElementSelection.bind(this));
+        this.previewDoc.addEventListener('keydown', this.handleKeyDown.bind(this));
+    }
+    
+    removeEventListeners() {
+        this.previewDoc.removeEventListener('click', this.handleElementSelection.bind(this));
+        this.previewDoc.removeEventListener('keydown', this.handleKeyDown.bind(this));
+    }
+    
+    handleElementSelection(e) {
+        // 移除之前的选择
+        const previousSelected = this.previewDoc.querySelector('.visual-edit-selected');
+        if (previousSelected) {
+            previousSelected.classList.remove('visual-edit-selected');
+        }
+        
+        // 选择当前元素
+        if (e.target && e.target !== this.previewDoc.body) {
+            e.target.classList.add('visual-edit-selected');
+            this.selectedElement = e.target;
+            this.updateToolbar(e.target);
+        }
+    }
+    
+    handleImageClick(e) {
+        e.preventDefault();
+        const newSrc = prompt('请输入新的图片URL:', e.target.src);
+        if (newSrc && newSrc !== e.target.src) {
+            e.target.src = newSrc;
+            this.syncToCode();
+        }
+    }
+    
+    handleKeyDown(e) {
+        // Ctrl+S 保存
+        if (e.ctrlKey && e.key === 's') {
+            e.preventDefault();
+            this.saveChanges();
+        }
+        
+        // ESC 退出编辑模式
+        if (e.key === 'Escape') {
+            this.disableEditMode();
+        }
+    }
+    
+    startObserver() {
+        this.observer = new MutationObserver((mutations) => {
+            // 只监听变化，不自动同步，等待用户点击保存
+            const significantChanges = mutations.filter(mutation => {
+                // 忽略样式变化和临时属性变化
+                if (mutation.type === 'attributes') {
+                    const attrName = mutation.attributeName;
+                    return !['style', 'class', 'data-editable'].includes(attrName);
+                }
+                return true;
+            });
+            
+            if (significantChanges.length > 0) {
+                // 标记有未保存的变化
+                this.hasUnsavedChanges = true;
+                this.updateSaveButtonState();
+            }
+        });
+        
+        this.observer.observe(this.previewDoc.body, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeOldValue: true,
+            characterDataOldValue: true
+        });
+    }
+    
+    stopObserver() {
+        if (this.observer) {
+            this.observer.disconnect();
+            this.observer = null;
+        }
+    }
+    
+    syncToCode() {
+        if (!this.isEditMode || !this.previewDoc) {
+            console.log('同步跳过: 不在编辑模式或预览文档不存在');
+            return;
+        }
+        
+        try {
+            // 获取当前HTML编辑器的内容
+            const currentHTML = htmlEditor.getValue();
+            console.log('当前HTML长度:', currentHTML.length);
+            
+            // 确保有DOCTYPE声明
+            let baseHTML = currentHTML;
+            if (!baseHTML.includes('<!DOCTYPE')) {
+                baseHTML = '<!DOCTYPE html>\n' + baseHTML;
+            }
+            
+            // 创建一个临时文档来解析原始HTML
+            const parser = new DOMParser();
+            const originalDoc = parser.parseFromString(baseHTML, 'text/html');
+            
+            // 检查解析是否成功
+            if (!originalDoc || !originalDoc.body) {
+                console.error('HTML解析失败，无法同步');
+                return;
+            }
+            
+            // 创建预览文档的干净副本
+            const cleanPreviewDoc = this.previewDoc.cloneNode(true);
+            this.cleanupForSync(cleanPreviewDoc);
+            
+            // 只替换body内容，保留head部分
+            const newBodyHTML = this.extractBodyContent(cleanPreviewDoc);
+            console.log('新的body内容长度:', newBodyHTML.length);
+            
+            // 保留原始body的class和其他属性
+            const originalBodyAttrs = {};
+            if (originalDoc.body.hasAttributes()) {
+                for (let attr of originalDoc.body.attributes) {
+                    originalBodyAttrs[attr.name] = attr.value;
+                }
+            }
+            
+            // 更新body内容
+            originalDoc.body.innerHTML = newBodyHTML;
+            
+            // 恢复body属性
+            for (let [name, value] of Object.entries(originalBodyAttrs)) {
+                originalDoc.body.setAttribute(name, value);
+            }
+            
+            // 生成完整的HTML文档
+            let newHTML = originalDoc.documentElement.outerHTML;
+            
+            // 确保有DOCTYPE
+            if (!newHTML.startsWith('<!DOCTYPE')) {
+                newHTML = '<!DOCTYPE html>\n' + newHTML;
+            }
+            
+            console.log('生成的新HTML长度:', newHTML.length);
+            
+            // 更新代码编辑器（静默更新，避免触发预览更新）
+            if (newHTML !== currentHTML) {
+                console.log('HTML有变化，开始同步');
+                
+                // 暂时标记为编辑模式，防止触发内容检测
+                this.isSyncing = true;
+                
+                const currentCursor = htmlEditor.getCursor();
+                htmlEditor.setValue(newHTML);
+                
+                // 尝试恢复光标位置
+                try {
+                    htmlEditor.setCursor(currentCursor);
+                } catch (e) {
+                    console.log('光标位置恢复失败，设置到开头');
+                    htmlEditor.setCursor(0, 0);
+                }
+                
+                // 短暂延迟后重置标记
+                setTimeout(() => {
+                    this.isSyncing = false;
+                    console.log('同步完成');
+                }, 200);
+            } else {
+                console.log('HTML无变化，跳过同步');
+            }
+        } catch (error) {
+            console.error('同步到代码区失败:', error);
+            console.error('错误堆栈:', error.stack);
+            
+            // 重置同步标记
+            this.isSyncing = false;
+        }
+    }
+    
+    cleanupForSync(doc) {
+        // 移除编辑相关的样式
+        const editStyles = doc.getElementById('visual-edit-styles');
+        if (editStyles) editStyles.remove();
+        
+        // 移除图片上传区域
+        const uploadAreas = doc.querySelectorAll('.image-upload-area');
+        uploadAreas.forEach(area => area.remove());
+        
+        // 移除空的script标签
+        const emptyScripts = doc.querySelectorAll('script:empty');
+        emptyScripts.forEach(script => script.remove());
+        
+        // 移除所有编辑相关属性
+        const elementsWithEditAttrs = doc.querySelectorAll('[contenteditable], [data-editable], [draggable="true"]');
+        elementsWithEditAttrs.forEach(el => {
+            el.removeAttribute('contenteditable');
+            el.removeAttribute('data-editable');
+            // 只移除我们添加的draggable属性，保留原本就有的
+            if (el.getAttribute('draggable') === 'true' && !el.hasAttribute('data-original-draggable')) {
+                el.removeAttribute('draggable');
+            }
+        });
+        
+        // 移除选择状态和覆盖层
+        const visualElements = doc.querySelectorAll('.visual-edit-selected, .image-edit-overlay, .image-edit-menu');
+        visualElements.forEach(el => {
+            if (el.classList.contains('visual-edit-selected')) {
+                el.classList.remove('visual-edit-selected');
+            } else {
+                el.remove();
+            }
+        });
+        
+        // 移除编辑模式添加的内联样式
+        const styledElements = doc.querySelectorAll('[style]');
+        styledElements.forEach(el => {
+            const style = el.getAttribute('style');
+            if (style) {
+                const cleanStyle = style
+                    .replace(/outline[^;]*;?/g, '')
+                    .replace(/cursor[^;]*;?/g, '')
+                    .replace(/background-color:\s*rgba\(26,\s*115,\s*232[^)]*\)[^;]*;?/g, '')
+                    .replace(/border[^;]*rgba\(26,\s*115,\s*232[^)]*\)[^;]*;?/g, '')
+                    .replace(/;+/g, ';')
+                    .replace(/^;|;$/g, '')
+                    .trim();
+                
+                if (cleanStyle) {
+                    el.setAttribute('style', cleanStyle);
+                } else {
+                    el.removeAttribute('style');
+                }
+            }
+        });
+    }
+    
+    extractBodyContent(doc) {
+        // 只提取body内部的内容，不包括body标签本身
+        const body = doc.body;
+        return body.innerHTML;
+    }
+    
+    extractCleanHTML(doc) {
+        // 提取完整的HTML文档结构（保留原方法作为备用）
+        return doc.documentElement.outerHTML;
+    }
+    
+    updateEditButton(isEditMode) {
+        const editBtn = document.getElementById('toggleEditModeBtn');
+        const editIcon = document.getElementById('editModeIcon');
+        const editText = document.getElementById('editModeText');
+        
+        if (isEditMode) {
+            editBtn.classList.add('edit-mode');
+            editBtn.classList.remove('loading');
+            editIcon.textContent = 'save';
+            editText.textContent = '保存';
+            editBtn.setAttribute('title', '保存编辑内容并退出编辑模式');
+        } else {
+            editBtn.classList.remove('edit-mode', 'loading', 'has-changes');
+            editIcon.textContent = 'edit';
+            editText.textContent = '编辑';
+            editBtn.setAttribute('title', '进入可视化编辑模式');
+        }
+    }
+    
+    updateSaveButtonState() {
+        const editBtn = document.getElementById('toggleEditModeBtn');
+        if (this.isEditMode && this.hasUnsavedChanges) {
+            editBtn.classList.add('has-changes');
+        } else {
+            editBtn.classList.remove('has-changes');
+        }
+    }
+    
+    disablePreviewJS() {
+        // 禁用预览区的所有JavaScript功能
+        if (!this.previewDoc) return;
+        
+        // 保存原始事件监听器状态
+        this.originalEventListeners = new Map();
+        
+        // 禁用所有script标签
+        const scripts = this.previewDoc.querySelectorAll('script');
+        scripts.forEach((script, index) => {
+            script.setAttribute('data-disabled', 'true');
+            script.type = 'text/disabled';
+        });
+        
+        // 禁用所有事件监听器
+        const elementsWithEvents = this.previewDoc.querySelectorAll('[onclick], [onmouseover], [onmouseout], [onchange], [onfocus], [onblur]');
+        elementsWithEvents.forEach(el => {
+            // 保存原始事件属性
+            const events = {};
+            ['onclick', 'onmouseover', 'onmouseout', 'onchange', 'onfocus', 'onblur'].forEach(event => {
+                if (el.hasAttribute(event)) {
+                    events[event] = el.getAttribute(event);
+                    el.removeAttribute(event);
+                    el.setAttribute(`data-original-${event}`, events[event]);
+                }
+            });
+        });
+        
+        // 禁用所有按钮和链接的默认行为
+        const interactiveElements = this.previewDoc.querySelectorAll('button, a, input, select, textarea');
+        interactiveElements.forEach(el => {
+            el.style.pointerEvents = 'none';
+            el.setAttribute('data-js-disabled', 'true');
+        });
+        
+        console.log('已禁用预览区JavaScript功能');
+    }
+    
+    enablePreviewJS() {
+        // 恢复预览区的JavaScript功能
+        if (!this.previewDoc) return;
+        
+        // 恢复script标签
+        const disabledScripts = this.previewDoc.querySelectorAll('script[data-disabled="true"]');
+        disabledScripts.forEach(script => {
+            script.removeAttribute('data-disabled');
+            script.type = 'text/javascript';
+        });
+        
+        // 恢复事件监听器
+        const elementsWithOriginalEvents = this.previewDoc.querySelectorAll('[data-original-onclick], [data-original-onmouseover], [data-original-onmouseout], [data-original-onchange], [data-original-onfocus], [data-original-onblur]');
+        elementsWithOriginalEvents.forEach(el => {
+            ['onclick', 'onmouseover', 'onmouseout', 'onchange', 'onfocus', 'onblur'].forEach(event => {
+                const originalEvent = el.getAttribute(`data-original-${event}`);
+                if (originalEvent) {
+                    el.setAttribute(event, originalEvent);
+                    el.removeAttribute(`data-original-${event}`);
+                }
+            });
+        });
+        
+        // 恢复交互元素
+        const disabledElements = this.previewDoc.querySelectorAll('[data-js-disabled="true"]');
+        disabledElements.forEach(el => {
+            el.style.pointerEvents = '';
+            el.removeAttribute('data-js-disabled');
+        });
+        
+        console.log('已恢复预览区JavaScript功能');
+    }
+    
+    showLoadingState() {
+        const editBtn = document.getElementById('toggleEditModeBtn');
+        const editIcon = document.getElementById('editModeIcon');
+        const editText = document.getElementById('editModeText');
+        
+        if (editBtn && editIcon && editText) {
+            editBtn.classList.add('loading');
+            editIcon.textContent = 'hourglass_empty';
+            editText.textContent = '处理中...';
+        }
+    }
+    
+    updateToolbar(element) {
+        // 更新工具栏状态（如果需要的话）
+        const toolbar = document.querySelector('.preview-edit-toolbar');
+        if (toolbar) {
+            // 根据选中的元素类型更新工具栏
+            this.updateToolbarForElement(element);
+        }
+    }
+    
+    updateToolbarForElement(element) {
+        // 根据元素类型显示相应的编辑工具
+        const tagName = element.tagName.toLowerCase();
+        
+        // 更新格式按钮状态
+        const boldBtn = document.getElementById('toolbarBold');
+        const italicBtn = document.getElementById('toolbarItalic');
+        
+        if (boldBtn) {
+            boldBtn.classList.toggle('active', this.isElementBold(element));
+        }
+        if (italicBtn) {
+            italicBtn.classList.toggle('active', this.isElementItalic(element));
+        }
+    }
+    
+    isElementBold(element) {
+        const style = window.getComputedStyle(element);
+        return style.fontWeight === 'bold' || parseInt(style.fontWeight) >= 700;
+    }
+    
+    isElementItalic(element) {
+        const style = window.getComputedStyle(element);
+        return style.fontStyle === 'italic';
+    }
+    
+    saveChanges() {
+        this.syncToCode();
+        this.disableEditMode();
+        
+        // 显示保存成功提示
+        this.showSaveNotification();
+    }
+    
+    showEditTips() {
+        // 显示编辑提示
+        const notification = document.createElement('div');
+        notification.className = 'preview-notification';
+        notification.innerHTML = `
+            <div class="notification-header">
+                <span class="notification-title">可视化编辑模式已启用</span>
+                <span class="notification-close">&times;</span>
+            </div>
+            <div class="notification-body">
+                <p>• 点击文本直接编辑内容</p>
+                <p>• 点击图片可更换图片链接</p>
+                <p>• 按 Ctrl+S 保存，ESC 退出编辑</p>
+                <p>• 编辑完成后点击"保存"按钮同步到代码区</p>
+            </div>
+        `;
+        
+        document.body.appendChild(notification);
+        
+        // 显示动画
+        setTimeout(() => notification.classList.add('active'), 10);
+        
+        // 添加关闭功能
+        notification.querySelector('.notification-close').addEventListener('click', () => {
+            notification.classList.add('closing');
+            setTimeout(() => notification.remove(), 300);
+        });
+        
+        // 5秒后自动关闭
+        setTimeout(() => {
+            if (notification.parentNode) {
+                notification.classList.add('closing');
+                setTimeout(() => notification.remove(), 300);
+            }
+        }, 5000);
+    }
+    
+    showSaveNotification() {
+        const notification = document.createElement('div');
+        notification.className = 'preview-notification';
+        notification.innerHTML = `
+            <div class="notification-header">
+                <span class="notification-title">✅ 保存成功</span>
+                <span class="notification-close">&times;</span>
+            </div>
+            <div class="notification-body">
+                <p>编辑内容已同步到HTML代码区</p>
+            </div>
+        `;
+        
+        document.body.appendChild(notification);
+        setTimeout(() => notification.classList.add('active'), 10);
+        
+        notification.querySelector('.notification-close').addEventListener('click', () => {
+            notification.classList.add('closing');
+            setTimeout(() => notification.remove(), 300);
+        });
+        
+        setTimeout(() => {
+            if (notification.parentNode) {
+                notification.classList.add('closing');
+                setTimeout(() => notification.remove(), 300);
+            }
+        }, 3000);
+    }
+    
+    // 工具栏命令
+    execCommand(command, value = null) {
+        if (!this.previewDoc) return;
+        
+        this.previewDoc.execCommand(command, false, value);
+        this.syncToCode();
+    }
+    
+    changeTextColor() {
+        const color = prompt('请输入颜色值 (如: #ff0000 或 red):', '#000000');
+        if (color) {
+            this.execCommand('foreColor', color);
+        }
+    }
+    
+    changeBackgroundColor() {
+        const color = prompt('请输入背景颜色值 (如: #ffff00 或 yellow):', '#ffffff');
+        if (color) {
+            this.execCommand('backColor', color);
+        }
+    }
+    
+    insertLink() {
+        const url = prompt('请输入链接URL:', 'https://');
+        if (url) {
+            this.execCommand('createLink', url);
+        }
+    }
+    
+    changeFontSize() {
+        const size = prompt('请输入字体大小 (1-7):', '3');
+        if (size && size >= 1 && size <= 7) {
+            this.execCommand('fontSize', size);
+        }
+    }
+    
+    // === 拖放功能实现 ===
+    setupDragAndDrop() {
+        // 为可拖动元素添加拖放属性
+        const draggableElements = this.previewDoc.querySelectorAll('img, h1, h2, h3, h4, h5, h6, p, div, section, article');
+        draggableElements.forEach(el => {
+            // 标记原本就有draggable属性的元素
+            if (el.hasAttribute('draggable')) {
+                el.setAttribute('data-original-draggable', 'true');
+            }
+            el.setAttribute('draggable', 'true');
+            el.addEventListener('dragstart', (e) => this.handleDragStart(e));
+            el.addEventListener('dragend', (e) => this.handleDragEnd(e));
+        });
+        
+        // 为所有容器添加放置监听
+        const containers = this.previewDoc.querySelectorAll('body, div, section, article, main, aside, header, footer');
+        containers.forEach(container => {
+            container.addEventListener('dragover', (e) => this.handleDragOver(e));
+            container.addEventListener('drop', (e) => this.handleDrop(e));
+        });
+    }
+    
+    handleDragStart(e) {
+        this.draggedElement = e.target;
+        e.target.classList.add('element-being-dragged');
+        
+        // 设置拖拽数据
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/html', e.target.outerHTML);
+        
+        // 创建拖拽占位符
+        this.createDragPlaceholder();
+    }
+    
+    handleDragEnd(e) {
+        e.target.classList.remove('element-being-dragged');
+        this.removeDragPlaceholder();
+        this.draggedElement = null;
+    }
+    
+    handleDragOver(e) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        
+        // 显示放置位置提示
+        this.showDropIndicator(e);
+    }
+    
+    handleDrop(e) {
+        e.preventDefault();
+        
+        if (!this.draggedElement) return;
+        
+        const dropTarget = e.target;
+        const rect = dropTarget.getBoundingClientRect();
+        const dropY = e.clientY - rect.top;
+        const elementHeight = rect.height;
+        
+        // 决定插入位置（上方或下方）
+        const insertAfter = dropY > elementHeight / 2;
+        
+        // 移动元素
+        if (insertAfter) {
+            dropTarget.parentNode.insertBefore(this.draggedElement, dropTarget.nextSibling);
+        } else {
+            dropTarget.parentNode.insertBefore(this.draggedElement, dropTarget);
+        }
+        
+        // 同步到代码
+        this.syncToCode();
+        
+        // 清理
+        this.removeDragPlaceholder();
+    }
+    
+    createDragPlaceholder() {
+        this.dragPlaceholder = this.previewDoc.createElement('div');
+        this.dragPlaceholder.className = 'drag-placeholder';
+        this.draggedElement.parentNode.insertBefore(this.dragPlaceholder, this.draggedElement);
+    }
+    
+    removeDragPlaceholder() {
+        if (this.dragPlaceholder && this.dragPlaceholder.parentNode) {
+            this.dragPlaceholder.parentNode.removeChild(this.dragPlaceholder);
+            this.dragPlaceholder = null;
+        }
+    }
+    
+    showDropIndicator(e) {
+        // 实现拖拽时的视觉指示器
+        const dropTarget = e.target;
+        if (dropTarget === this.draggedElement) return;
+        
+        // 移除之前的指示器
+        const prevIndicators = this.previewDoc.querySelectorAll('.drop-indicator');
+        prevIndicators.forEach(indicator => indicator.remove());
+        
+        // 创建新的指示器
+        const indicator = this.previewDoc.createElement('div');
+        indicator.className = 'drop-indicator';
+        indicator.style.cssText = `
+            height: 2px;
+            background: #1A73E8;
+            margin: 2px 0;
+            border-radius: 1px;
+        `;
+        
+        const rect = dropTarget.getBoundingClientRect();
+        const dropY = e.clientY - rect.top;
+        const insertAfter = dropY > rect.height / 2;
+        
+        if (insertAfter) {
+            dropTarget.parentNode.insertBefore(indicator, dropTarget.nextSibling);
+        } else {
+            dropTarget.parentNode.insertBefore(indicator, dropTarget);
+        }
+    }
+    
+    // === 图片编辑功能实现 ===
+    setupImageEditing() {
+        const images = this.previewDoc.querySelectorAll('img');
+        images.forEach(img => {
+            img.addEventListener('click', (e) => this.selectImage(e.target));
+            img.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
+        });
+    }
+    
+    selectImage(img) {
+        // 移除之前的选择
+        this.hideImageOverlay();
+        
+        this.selectedImage = img;
+        this.showImageOverlay(img);
+    }
+    
+    showImageOverlay(img) {
+        const rect = img.getBoundingClientRect();
+        const previewRect = this.previewDoc.body.getBoundingClientRect();
+        
+        // 创建覆盖层
+        this.imageOverlay = this.previewDoc.createElement('div');
+        this.imageOverlay.className = 'image-edit-overlay active';
+        this.imageOverlay.style.cssText = `
+            left: ${rect.left - previewRect.left}px;
+            top: ${rect.top - previewRect.top}px;
+            width: ${rect.width}px;
+            height: ${rect.height}px;
+        `;
+        
+        // 添加调整大小的控制点
+        this.addResizeHandles();
+        
+        // 添加编辑菜单
+        this.addImageEditMenu();
+        
+        this.previewDoc.body.appendChild(this.imageOverlay);
+    }
+    
+    addResizeHandles() {
+        const handles = ['nw', 'ne', 'sw', 'se'];
+        handles.forEach(position => {
+            const handle = this.previewDoc.createElement('div');
+            handle.className = `image-resize-handle ${position}`;
+            handle.addEventListener('mousedown', (e) => this.startResize(e, position));
+            this.imageOverlay.appendChild(handle);
+        });
+    }
+    
+    addImageEditMenu() {
+        const menu = this.previewDoc.createElement('div');
+        menu.className = 'image-edit-menu';
+        menu.innerHTML = `
+            <button class="image-edit-btn" onclick="visualEditor.replaceImage()">替换</button>
+            <button class="image-edit-btn" onclick="visualEditor.uploadNewImage()">上传</button>
+            <button class="image-edit-btn" onclick="visualEditor.deleteImage()">删除</button>
+            <button class="image-edit-btn" onclick="visualEditor.hideImageOverlay()">完成</button>
+        `;
+        this.imageOverlay.appendChild(menu);
+    }
+    
+    hideImageOverlay() {
+        if (this.imageOverlay && this.imageOverlay.parentNode) {
+            this.imageOverlay.parentNode.removeChild(this.imageOverlay);
+            this.imageOverlay = null;
+            this.selectedImage = null;
+        }
+    }
+    
+    startResize(e, position) {
+        e.preventDefault();
+        e.stopPropagation();
+        
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const startWidth = this.selectedImage.offsetWidth;
+        const startHeight = this.selectedImage.offsetHeight;
+        const aspectRatio = startWidth / startHeight;
+        
+        const onMouseMove = (moveEvent) => {
+            const deltaX = moveEvent.clientX - startX;
+            const deltaY = moveEvent.clientY - startY;
+            
+            let newWidth, newHeight;
+            
+            switch (position) {
+                case 'se':
+                    newWidth = startWidth + deltaX;
+                    newHeight = newWidth / aspectRatio;
+                    break;
+                case 'sw':
+                    newWidth = startWidth - deltaX;
+                    newHeight = newWidth / aspectRatio;
+                    break;
+                case 'ne':
+                    newWidth = startWidth + deltaX;
+                    newHeight = newWidth / aspectRatio;
+                    break;
+                case 'nw':
+                    newWidth = startWidth - deltaX;
+                    newHeight = newWidth / aspectRatio;
+                    break;
+            }
+            
+            // 限制最小尺寸
+            newWidth = Math.max(50, newWidth);
+            newHeight = Math.max(50, newHeight);
+            
+            // 应用新尺寸
+            this.selectedImage.style.width = newWidth + 'px';
+            this.selectedImage.style.height = newHeight + 'px';
+            
+            // 更新覆盖层
+            this.updateOverlayPosition();
+        };
+        
+        const onMouseUp = () => {
+            this.previewDoc.removeEventListener('mousemove', onMouseMove);
+            this.previewDoc.removeEventListener('mouseup', onMouseUp);
+            this.syncToCode();
+        };
+        
+        this.previewDoc.addEventListener('mousemove', onMouseMove);
+        this.previewDoc.addEventListener('mouseup', onMouseUp);
+    }
+    
+    updateOverlayPosition() {
+        if (!this.imageOverlay || !this.selectedImage) return;
+        
+        const rect = this.selectedImage.getBoundingClientRect();
+        const previewRect = this.previewDoc.body.getBoundingClientRect();
+        
+        this.imageOverlay.style.left = (rect.left - previewRect.left) + 'px';
+        this.imageOverlay.style.top = (rect.top - previewRect.top) + 'px';
+        this.imageOverlay.style.width = rect.width + 'px';
+        this.imageOverlay.style.height = rect.height + 'px';
+    }
+    
+    replaceImage() {
+        const newSrc = prompt('请输入新的图片URL:', this.selectedImage.src);
+        if (newSrc && newSrc !== this.selectedImage.src) {
+            this.selectedImage.src = newSrc;
+            this.syncToCode();
+        }
+    }
+    
+    deleteImage() {
+        if (confirm('确定要删除这张图片吗？')) {
+            this.selectedImage.remove();
+            this.hideImageOverlay();
+            this.syncToCode();
+        }
+    }
+    
+    showImageContextMenu(e) {
+        e.preventDefault();
+        
+        // 移除之前的菜单
+        this.hideContextMenu();
+        
+        // 创建右键菜单
+        this.contextMenu = this.previewDoc.createElement('div');
+        this.contextMenu.className = 'context-menu';
+        this.contextMenu.style.cssText = `
+            left: ${e.clientX}px;
+            top: ${e.clientY}px;
+            display: block;
+        `;
+        
+        this.contextMenu.innerHTML = `
+            <div class="context-menu-item" onclick="visualEditor.replaceImage()">替换图片</div>
+            <div class="context-menu-item" onclick="visualEditor.uploadNewImage()">上传新图片</div>
+            <div class="context-menu-item" onclick="visualEditor.copyImage()">复制图片</div>
+            <div class="context-menu-item" onclick="visualEditor.deleteImage()">删除图片</div>
+        `;
+        
+        this.previewDoc.body.appendChild(this.contextMenu);
+        
+        // 点击其他地方隐藏菜单
+        setTimeout(() => {
+            this.previewDoc.addEventListener('click', () => this.hideContextMenu(), { once: true });
+        }, 10);
+    }
+    
+    hideContextMenu() {
+        if (this.contextMenu && this.contextMenu.parentNode) {
+            this.contextMenu.parentNode.removeChild(this.contextMenu);
+            this.contextMenu = null;
+        }
+    }
+    
+    // === 图片上传功能实现 ===
+    addImageUploadArea() {
+        const uploadArea = this.previewDoc.createElement('div');
+        uploadArea.className = 'image-upload-area';
+        uploadArea.innerHTML = `
+            <div class="upload-icon">📁</div>
+            <div class="upload-text">
+                点击或拖拽图片到这里上传<br>
+                <small>支持 JPG, PNG, GIF, WebP 格式，最大5MB</small><br>
+                <small style="color: #f56565;">⚠️ 图片将在24小时后自动删除</small>
+            </div>
+            <input type="file" accept="image/*" multiple>
+        `;
+        
+        const fileInput = uploadArea.querySelector('input[type="file"]');
+        
+        // 点击上传
+        uploadArea.addEventListener('click', () => fileInput.click());
+        
+        // 文件选择上传
+        fileInput.addEventListener('change', (e) => {
+            this.handleFileUpload(e.target.files);
+        });
+        
+        // 拖拽上传
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('drag-over');
+        });
+        
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('drag-over');
+        });
+        
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('drag-over');
+            this.handleFileUpload(e.dataTransfer.files);
+        });
+        
+        // 添加到页面底部
+        this.previewDoc.body.appendChild(uploadArea);
+    }
+    
+    async handleFileUpload(files) {
+        for (const file of files) {
+            if (file.type.startsWith('image/')) {
+                try {
+                    const imageUrl = await this.uploadImageToServer(file);
+                    this.insertImage(imageUrl);
+                } catch (error) {
+                    console.error('图片上传失败:', error);
+                    alert('图片上传失败，请重试');
+                }
+            }
+        }
+    }
+    
+    async uploadImageToServer(file) {
+        // 显示上传前提醒
+        const proceed = await this.showUploadConfirmation(file);
+        if (!proceed) {
+            throw new Error('用户取消上传');
+        }
+        
+        // 创建FormData
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('type', 'image');
+        
+        // 获取验证码（如果需要）
+        const captchaResponse = await fetch('/api/captcha');
+        const captchaData = await captchaResponse.json();
+        
+        const captchaAnswer = prompt(`请回答验证码：${captchaData.question}`);
+        if (!captchaAnswer) {
+            throw new Error('需要验证码才能上传');
+        }
+        
+        formData.append('captchaSessionId', captchaData.sessionId);
+        formData.append('captchaAnswer', captchaAnswer);
+        
+        // 显示上传进度
+        const progressNotification = this.showUploadProgress();
+        
+        try {
+            // 上传到服务器
+            const response = await fetch('/api/upload', {
+                method: 'POST',
+                body: formData
+            });
+            
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(errorData.message || '上传失败');
+            }
+            
+            const result = await response.json();
+            
+            // 隐藏进度通知
+            progressNotification.remove();
+            
+            // 显示上传成功通知
+            this.showUploadSuccess(result);
+            
+            return result.url || result.previewUrl;
+        } catch (error) {
+            // 隐藏进度通知
+            progressNotification.remove();
+            throw error;
+        }
+    }
+    
+    async showUploadConfirmation(file) {
+        return new Promise((resolve) => {
+            const modal = document.createElement('div');
+            modal.className = 'upload-confirmation-modal';
+            modal.style.cssText = `
+                position: fixed;
+                top: 0;
+                left: 0;
+                width: 100%;
+                height: 100%;
+                background: rgba(0,0,0,0.5);
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                z-index: 10000;
+            `;
+            
+            const fileSize = (file.size / 1024 / 1024).toFixed(2);
+            
+            modal.innerHTML = `
+                <div style="
+                    background: white;
+                    padding: 24px;
+                    border-radius: 8px;
+                    max-width: 400px;
+                    margin: 20px;
+                    box-shadow: 0 8px 16px rgba(0,0,0,0.2);
+                ">
+                    <h3 style="margin: 0 0 16px 0; color: #1A73E8;">
+                        📷 图片上传确认
+                    </h3>
+                    <div style="margin-bottom: 16px; color: #666; line-height: 1.5;">
+                        <p><strong>文件名：</strong>${file.name}</p>
+                        <p><strong>文件大小：</strong>${fileSize} MB</p>
+                        <p><strong>文件类型：</strong>${file.type}</p>
+                    </div>
+                    <div style="
+                        background: #fff3cd;
+                        border: 1px solid #ffeaa7;
+                        padding: 12px;
+                        border-radius: 4px;
+                        margin-bottom: 16px;
+                        color: #856404;
+                    ">
+                        <strong>⚠️ 重要提醒：</strong><br>
+                        • 图片将上传到服务器本地存储<br>
+                        • 文件将在 <strong>24小时后自动删除</strong><br>
+                        • 请及时保存或下载需要长期使用的图片<br>
+                        • 最大支持5MB的图片文件
+                    </div>
+                    <div style="display: flex; gap: 12px; justify-content: flex-end;">
+                        <button id="cancelUpload" style="
+                            padding: 8px 16px;
+                            border: 1px solid #ccc;
+                            background: white;
+                            border-radius: 4px;
+                            cursor: pointer;
+                        ">取消</button>
+                        <button id="confirmUpload" style="
+                            padding: 8px 16px;
+                            background: #1A73E8;
+                            color: white;
+                            border: none;
+                            border-radius: 4px;
+                            cursor: pointer;
+                        ">确认上传</button>
+                    </div>
+                </div>
+            `;
+            
+            document.body.appendChild(modal);
+            
+            // 绑定事件
+            modal.querySelector('#cancelUpload').addEventListener('click', () => {
+                modal.remove();
+                resolve(false);
+            });
+            
+            modal.querySelector('#confirmUpload').addEventListener('click', () => {
+                modal.remove();
+                resolve(true);
+            });
+            
+            // 点击背景关闭
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) {
+                    modal.remove();
+                    resolve(false);
+                }
+            });
+        });
+    }
+    
+    showUploadProgress() {
+        const notification = document.createElement('div');
+        notification.className = 'upload-progress-notification';
+        notification.style.cssText = `
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: white;
+            padding: 16px 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            border-left: 4px solid #1A73E8;
+            z-index: 9999;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        `;
+        
+        notification.innerHTML = `
+            <div class="upload-spinner" style="
+                width: 20px;
+                height: 20px;
+                border: 2px solid #e3f2fd;
+                border-top: 2px solid #1A73E8;
+                border-radius: 50%;
+                animation: spin 1s linear infinite;
+            "></div>
+            <span>正在上传图片...</span>
+        `;
+        
+        // 添加旋转动画
+        const style = document.createElement('style');
+        style.textContent = `
+            @keyframes spin {
+                0% { transform: rotate(0deg); }
+                100% { transform: rotate(360deg); }
+            }
+        `;
+        document.head.appendChild(style);
+        
+        document.body.appendChild(notification);
+        return notification;
+    }
+    
+    showUploadSuccess(result) {
+        const notification = document.createElement('div');
+        notification.className = 'upload-success-notification';
+        notification.style.cssText = `
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: white;
+            padding: 16px 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+            border-left: 4px solid #4caf50;
+            z-index: 9999;
+            max-width: 350px;
+        `;
+        
+        const expiresDate = new Date(result.expiresAt).toLocaleString('zh-CN');
+        
+        notification.innerHTML = `
+            <div style="display: flex; align-items: flex-start; gap: 12px;">
+                <span style="color: #4caf50; font-size: 20px;">✅</span>
+                <div>
+                    <div style="font-weight: 500; margin-bottom: 4px;">
+                        图片上传成功！
+                    </div>
+                    <div style="font-size: 12px; color: #666; line-height: 1.4;">
+                        文件将于 ${expiresDate} 自动删除<br>
+                        <a href="${result.url}" target="_blank" style="color: #1A73E8;">查看图片</a>
+                    </div>
+                </div>
+                <button onclick="this.parentNode.parentNode.remove()" style="
+                    background: none;
+                    border: none;
+                    font-size: 16px;
+                    cursor: pointer;
+                    color: #999;
+                ">&times;</button>
+            </div>
+        `;
+        
+        document.body.appendChild(notification);
+        
+        // 6秒后自动关闭
+        setTimeout(() => {
+            if (notification.parentNode) {
+                notification.remove();
+            }
+        }, 6000);
+    }
+    
+    insertImage(imageUrl) {
+        const img = this.previewDoc.createElement('img');
+        img.src = imageUrl;
+        img.style.maxWidth = '100%';
+        img.style.height = 'auto';
+        img.alt = '上传的图片';
+        
+        // 插入到当前选中位置或页面末尾
+        if (this.selectedElement) {
+            this.selectedElement.parentNode.insertBefore(img, this.selectedElement.nextSibling);
+        } else {
+            // 插入到上传区域前面
+            const uploadArea = this.previewDoc.querySelector('.image-upload-area');
+            uploadArea.parentNode.insertBefore(img, uploadArea);
+        }
+        
+        // 设置图片编辑功能
+        img.addEventListener('click', (e) => this.selectImage(e.target));
+        img.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
+        img.setAttribute('draggable', 'true');
+        img.addEventListener('dragstart', (e) => this.handleDragStart(e));
+        img.addEventListener('dragend', (e) => this.handleDragEnd(e));
+        
+        // 同步到代码
+        this.syncToCode();
+    }
+    
+    uploadNewImage() {
+        const fileInput = this.previewDoc.createElement('input');
+        fileInput.type = 'file';
+        fileInput.accept = 'image/*';
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                this.handleFileUpload(e.target.files);
+            }
+        });
+        fileInput.click();
+    }
+    
+    copyImage() {
+        if (this.selectedImage) {
+            const newImg = this.selectedImage.cloneNode(true);
+            this.selectedImage.parentNode.insertBefore(newImg, this.selectedImage.nextSibling);
+            
+            // 为新图片添加事件监听
+            newImg.addEventListener('click', (e) => this.selectImage(e.target));
+            newImg.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
+            
+            this.syncToCode();
+        }
+    }
+    
+    // === 元素插入功能 ===
+    insertElement(tagName) {
+        const element = this.previewDoc.createElement(tagName);
+        
+        switch (tagName) {
+            case 'h1':
+            case 'h2':
+            case 'h3':
+            case 'h4':
+            case 'h5':
+            case 'h6':
+                element.textContent = '点击编辑标题';
+                element.setAttribute('contenteditable', 'true');
+                break;
+            case 'p':
+                element.textContent = '点击编辑段落内容';
+                element.setAttribute('contenteditable', 'true');
+                break;
+            case 'div':
+                element.textContent = '点击编辑内容';
+                element.setAttribute('contenteditable', 'true');
+                element.style.minHeight = '50px';
+                element.style.border = '1px dashed #ccc';
+                element.style.padding = '10px';
+                break;
+        }
+        
+        // 插入到当前选中位置或页面末尾
+        if (this.selectedElement) {
+            this.selectedElement.parentNode.insertBefore(element, this.selectedElement.nextSibling);
+        } else {
+            // 插入到上传区域前面
+            const uploadArea = this.previewDoc.querySelector('.image-upload-area');
+            if (uploadArea) {
+                uploadArea.parentNode.insertBefore(element, uploadArea);
+            } else {
+                this.previewDoc.body.appendChild(element);
+            }
+        }
+        
+        // 设置拖放功能
+        element.setAttribute('draggable', 'true');
+        element.addEventListener('dragstart', (e) => this.handleDragStart(e));
+        element.addEventListener('dragend', (e) => this.handleDragEnd(e));
+        
+        // 聚焦到新元素
+        element.focus();
+        
+        // 同步到代码
+        this.syncToCode();
+    }
+}
+
+// 初始化可视化编辑器
+const visualEditor = new VisualEditor();
+window.visualEditor = visualEditor;
+
 // --- Initialization ---
 document.addEventListener('DOMContentLoaded', () => {
     conditionalClearDialogShown = false;
@@ -1525,6 +2961,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (modalScaleOutput && modalPreviewScaleRange) {
         updateScaleOutput(modalPreviewScaleRange.value);
     }
+    
+    // 初始化可视化编辑功能
+    setupVisualEditingUI();
     
     // Handle window resize events
     window.addEventListener('resize', debounce(() => {
@@ -1539,3 +2978,93 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }, 250));
 });
+
+// 设置可视化编辑UI
+function setupVisualEditingUI() {
+    // 在右侧控制区域添加编辑按钮
+    const controlsContainer = document.querySelector('.controls');
+    if (controlsContainer) {
+        const editButton = document.createElement('button');
+        editButton.id = 'toggleEditModeBtn';
+        editButton.className = 'material-button raised';
+        editButton.title = '进入可视化编辑模式';
+        editButton.innerHTML = `
+            <span class="material-icons" id="editModeIcon">edit</span>
+            <span id="editModeText" style="margin-left: 4px;">编辑</span>
+        `;
+        
+        editButton.addEventListener('click', async () => {
+            // 显示加载状态
+            visualEditor.showLoadingState();
+            
+            // 短暂延迟，让用户看到加载状态
+            await new Promise(resolve => setTimeout(resolve, 200));
+            
+            visualEditor.toggleEditMode();
+        });
+        
+        // 插入到第一个位置
+        controlsContainer.insertBefore(editButton, controlsContainer.firstChild);
+        
+        // 添加编辑工具栏
+        const previewPane = document.getElementById('previewPane');
+        const toolbar = document.createElement('div');
+        toolbar.className = 'preview-edit-toolbar';
+        toolbar.innerHTML = `
+            <div class="toolbar-group">
+                <button class="material-button toolbar-btn" onclick="visualEditor.execCommand('bold')" id="toolbarBold" title="粗体">
+                    <strong>B</strong>
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.execCommand('italic')" id="toolbarItalic" title="斜体">
+                    <em>I</em>
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.execCommand('underline')" title="下划线">
+                    <u>U</u>
+                </button>
+            </div>
+            <div class="toolbar-group">
+                <button class="material-button toolbar-btn" onclick="visualEditor.changeTextColor()" title="文字颜色">
+                    色
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.changeBackgroundColor()" title="背景颜色">
+                    背景
+                </button>
+            </div>
+            <div class="toolbar-group">
+                <button class="material-button toolbar-btn" onclick="visualEditor.insertLink()" title="插入链接">
+                    链接
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.changeFontSize()" title="字体大小">
+                    字号
+                </button>
+            </div>
+            <div class="toolbar-group">
+                <button class="material-button toolbar-btn" onclick="visualEditor.uploadNewImage()" title="上传图片">
+                    📷
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.insertElement('h2')" title="插入标题">
+                    H2
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.insertElement('p')" title="插入段落">
+                    P
+                </button>
+            </div>
+            <div class="toolbar-group">
+                <button class="material-button toolbar-btn" onclick="visualEditor.execCommand('removeFormat')" title="清除格式">
+                    清除
+                </button>
+                <button class="material-button toolbar-btn" onclick="visualEditor.execCommand('undo')" title="撤销">
+                    撤销
+                </button>
+            </div>
+        `;
+        
+        previewPane.appendChild(toolbar);
+        
+        // 添加编辑状态指示器
+        const indicator = document.createElement('div');
+        indicator.className = 'edit-mode-indicator';
+        indicator.textContent = '编辑模式';
+        previewPane.appendChild(indicator);
+    }
+}
