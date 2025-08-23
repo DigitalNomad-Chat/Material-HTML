@@ -2404,6 +2404,9 @@ class VisualEditor {
         
         // 添加全局点击监听器
         this.addGlobalClickListener();
+        
+        // 添加位置监听器，确保菜单跟随图片
+        this.addPositionListeners();
     }
     
     // 退出图片编辑状态
@@ -2416,6 +2419,7 @@ class VisualEditor {
         this.isImageEditActive = false;
         this.selectedImage = null;
         this.removeGlobalClickListener();
+        this.removePositionListeners();
         
         console.log('退出图片编辑状态');
     }
@@ -2457,6 +2461,10 @@ class VisualEditor {
         const menu = this.previewDoc.createElement('div');
         menu.className = 'image-edit-menu';
         
+        // 设置菜单为绝对定位，脱离覆盖层的相对定位
+        menu.style.position = 'absolute';
+        menu.style.zIndex = '1002';
+        
         // 创建按钮并直接绑定事件监听器，而不是使用onclick
         const buttons = [
             { text: '替换', action: () => this.replaceImage() },
@@ -2479,6 +2487,9 @@ class VisualEditor {
         });
         
         this.imageOverlay.appendChild(menu);
+        
+        // 初始化菜单位置
+        setTimeout(() => this.updateImageEditMenuPosition(), 0);
     }
     
     hideImageOverlay() {
@@ -2672,6 +2683,139 @@ class VisualEditor {
         this.imageOverlay.style.top = (rect.top - previewRect.top) + 'px';
         this.imageOverlay.style.width = rect.width + 'px';
         this.imageOverlay.style.height = rect.height + 'px';
+        
+        // 同时更新编辑菜单位置
+        this.updateImageEditMenuPosition();
+    }
+    
+    updateImageEditMenuPosition() {
+        const menu = this.imageOverlay?.querySelector('.image-edit-menu');
+        if (!menu || !this.selectedImage) return;
+        
+        const rect = this.selectedImage.getBoundingClientRect();
+        const previewRect = this.previewDoc.body.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        
+        // 计算菜单的理想位置（图片上方）
+        let menuLeft = rect.left - previewRect.left;
+        let menuTop = rect.top - previewRect.top - 45; // 菜单高度 + 间距
+        
+        // 智能位置调整 - 防止菜单超出视窗
+        const previewWidth = this.previewDoc.documentElement.scrollWidth;
+        const previewHeight = this.previewDoc.documentElement.scrollHeight;
+        const menuWidth = menuRect.width || 200; // 估算菜单宽度
+        const menuHeight = 35; // 菜单高度
+        
+        // 水平位置调整
+        if (menuLeft + menuWidth > previewWidth) {
+            menuLeft = previewWidth - menuWidth - 10; // 右对齐，留10px边距
+        }
+        if (menuLeft < 10) {
+            menuLeft = 10; // 左边距
+        }
+        
+        // 垂直位置调整 - 如果上方空间不足，放到图片下方
+        if (menuTop < 10) {
+            menuTop = rect.bottom - previewRect.top + 5; // 放到图片下方
+            menu.classList.add('menu-below');
+        } else {
+            menu.classList.remove('menu-below');
+        }
+        
+        // 应用计算后的位置
+        menu.style.left = menuLeft + 'px';
+        menu.style.top = menuTop + 'px';
+        
+        console.log('菜单位置更新:', { menuLeft, menuTop, imageRect: rect });
+    }
+    
+    // 添加位置监听器
+    addPositionListeners() {
+        // 移除旧的监听器
+        this.removePositionListeners();
+        
+        // 监听窗口滚动
+        this.scrollListener = () => {
+            if (this.isImageEditActive) {
+                this.updateOverlayPosition();
+            }
+        };
+        
+        // 监听窗口大小变化
+        this.resizeListener = () => {
+            if (this.isImageEditActive) {
+                setTimeout(() => this.updateOverlayPosition(), 100);
+            }
+        };
+        
+        // 监听内容变化（MutationObserver）
+        this.mutationObserver = new MutationObserver((mutations) => {
+            let shouldUpdate = false;
+            mutations.forEach((mutation) => {
+                // 检查是否有影响图片位置的变化
+                if (mutation.type === 'childList' || 
+                    (mutation.type === 'attributes' && 
+                     ['style', 'class'].includes(mutation.attributeName))) {
+                    shouldUpdate = true;
+                }
+            });
+            
+            if (shouldUpdate && this.isImageEditActive) {
+                setTimeout(() => this.updateOverlayPosition(), 50);
+            }
+        });
+        
+        // 添加监听器
+        if (this.previewDoc) {
+            this.previewDoc.addEventListener('scroll', this.scrollListener);
+            this.previewDoc.defaultView?.addEventListener('resize', this.resizeListener);
+            
+            // 观察整个文档的变化
+            this.mutationObserver.observe(this.previewDoc.body, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['style', 'class']
+            });
+        }
+        
+        // 主窗口的滚动和大小变化
+        window.addEventListener('scroll', this.scrollListener);
+        window.addEventListener('resize', this.resizeListener);
+        
+        // 定期检查位置（作为备用方案）
+        this.positionCheckInterval = setInterval(() => {
+            if (this.isImageEditActive && this.selectedImage) {
+                this.updateOverlayPosition();
+            }
+        }, 1000); // 每秒检查一次
+        
+        console.log('位置监听器已添加');
+    }
+    
+    // 移除位置监听器
+    removePositionListeners() {
+        if (this.scrollListener) {
+            this.previewDoc?.removeEventListener('scroll', this.scrollListener);
+            this.previewDoc?.defaultView?.removeEventListener('resize', this.resizeListener);
+            window.removeEventListener('scroll', this.scrollListener);
+            window.removeEventListener('resize', this.resizeListener);
+        }
+        
+        if (this.mutationObserver) {
+            this.mutationObserver.disconnect();
+            this.mutationObserver = null;
+        }
+        
+        if (this.positionCheckInterval) {
+            clearInterval(this.positionCheckInterval);
+            this.positionCheckInterval = null;
+        }
+        
+        this.scrollListener = null;
+        this.resizeListener = null;
+        
+        console.log('位置监听器已移除');
     }
     
     replaceImage() {

@@ -597,46 +597,104 @@ body.resizing .splitter-vertical {
 /* 图片编辑菜单样式增强 */
 .image-edit-menu {
     position: absolute;
-    top: -40px;
-    left: 0;
     background: white;
     border: 1px solid #ddd;
-    border-radius: 6px;
-    box-shadow: var(--shadow-elevation-4dp);
+    border-radius: 8px;
+    box-shadow: var(--shadow-elevation-6dp);
     display: flex;
     gap: 2px;
     pointer-events: auto;
-    z-index: 1001;
-    padding: 4px;
-    animation: menuSlideIn 0.2s ease-out;
+    z-index: 1002;
+    padding: 6px;
+    animation: menuSlideIn 0.3s ease-out;
+    white-space: nowrap;
+    backdrop-filter: blur(10px);
+    border: 2px solid rgba(26, 115, 232, 0.2);
+}
+
+/* 菜单在图片下方时的样式 */
+.image-edit-menu.menu-below {
+    animation: menuSlideInFromBottom 0.3s ease-out;
+}
+
+.image-edit-menu::before {
+    content: '';
+    position: absolute;
+    width: 0;
+    height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-bottom: 6px solid white;
+    top: -6px;
+    left: 20px;
+    z-index: 1003;
+}
+
+.image-edit-menu.menu-below::before {
+    border-top: 6px solid white;
+    border-bottom: none;
+    top: auto;
+    bottom: -6px;
 }
 
 @keyframes menuSlideIn {
     from {
         opacity: 0;
-        transform: translateY(5px);
+        transform: translateY(-5px) scale(0.95);
     }
     to {
         opacity: 1;
-        transform: translateY(0);
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes menuSlideInFromBottom {
+    from {
+        opacity: 0;
+        transform: translateY(5px) scale(0.95);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
     }
 }
 
 .image-edit-btn {
-    padding: 6px 10px;
+    padding: 8px 12px;
     font-size: 12px;
+    font-weight: 500;
     border: none;
     background: transparent;
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: 6px;
     transition: all 0.2s ease;
-    color: #666;
+    color: #555;
+    position: relative;
+    overflow: hidden;
 }
 
 .image-edit-btn:hover {
-    background: var(--google-grey-100);
-    color: #333;
+    background: rgba(26, 115, 232, 0.1);
+    color: #1A73E8;
     transform: translateY(-1px);
+    box-shadow: 0 2px 4px rgba(26, 115, 232, 0.2);
+}
+
+.image-edit-btn:active {
+    transform: translateY(0);
+    box-shadow: 0 1px 2px rgba(26, 115, 232, 0.2);
+}
+
+/* 特殊按钮样式 */
+.image-edit-btn:last-child {
+    background: rgba(26, 115, 232, 0.1);
+    color: #1A73E8;
+    font-weight: 600;
+}
+
+.image-edit-btn:last-child:hover {
+    background: #1A73E8;
+    color: white;
 }
 
 /* 缩放对话框样式 */
