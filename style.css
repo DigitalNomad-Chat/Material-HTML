@@ -316,47 +316,11 @@ body.resizing .splitter-vertical {
     display: block;
 }
 
-.image-resize-handle {
-    position: absolute;
-    width: 8px;
-    height: 8px;
-    background: #1A73E8;
-    border: 1px solid white;
-    pointer-events: auto;
-    cursor: pointer;
-}
-
-.image-resize-handle.nw { top: -4px; left: -4px; cursor: nw-resize; }
-.image-resize-handle.ne { top: -4px; right: -4px; cursor: ne-resize; }
-.image-resize-handle.sw { bottom: -4px; left: -4px; cursor: sw-resize; }
-.image-resize-handle.se { bottom: -4px; right: -4px; cursor: se-resize; }
-
-.image-edit-menu {
-    position: absolute;
-    top: -35px;
-    left: 0;
-    background: white;
-    border: 1px solid #ccc;
-    border-radius: 4px;
-    box-shadow: var(--shadow-elevation-4dp);
-    display: flex;
-    gap: 2px;
-    pointer-events: auto;
-    z-index: 1001;
-}
-
-.image-edit-btn {
-    padding: 4px 8px;
-    font-size: 11px;
-    border: none;
-    background: transparent;
-    cursor: pointer;
-    border-radius: 3px;
-}
-
-.image-edit-btn:hover {
-    background: var(--google-grey-100);
-}
+/* 新的拖拽控制点位置样式 */
+.image-resize-handle.nw { top: -5px; left: -5px; cursor: nw-resize; }
+.image-resize-handle.ne { top: -5px; right: -5px; cursor: ne-resize; }
+.image-resize-handle.sw { bottom: -5px; left: -5px; cursor: sw-resize; }
+.image-resize-handle.se { bottom: -5px; right: -5px; cursor: se-resize; }
 
 /* 拖放相关样式 */
 .drag-placeholder {
@@ -568,6 +532,111 @@ body.resizing .splitter-vertical {
     opacity: 0.5;
     cursor: not-allowed;
     pointer-events: none;
+}
+
+/* 图片编辑状态的视觉反馈 */
+.image-editing-active {
+    outline: 2px solid #1A73E8 !important;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(26, 115, 232, 0.1) !important;
+    transition: all 0.2s ease;
+}
+
+.image-edit-overlay {
+    border: 2px solid #1A73E8;
+    background: rgba(26, 115, 232, 0.05);
+    transition: all 0.2s ease;
+}
+
+.image-edit-overlay.active {
+    display: block;
+    animation: editOverlayFadeIn 0.2s ease-out;
+}
+
+@keyframes editOverlayFadeIn {
+    from { 
+        opacity: 0; 
+        transform: scale(0.95); 
+    }
+    to { 
+        opacity: 1; 
+        transform: scale(1); 
+    }
+}
+
+/* 调整大小时的样式 */
+.resizing-image {
+    cursor: nw-resize !important;
+}
+
+.resizing-image * {
+    pointer-events: none !important;
+    user-select: none !important;
+}
+
+/* 增强的拖拽控制点样式 */
+.image-resize-handle {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    background: #1A73E8;
+    border: 2px solid white;
+    border-radius: 50%;
+    pointer-events: auto;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+}
+
+.image-resize-handle:hover {
+    background: #1557B0;
+    transform: scale(1.2);
+    box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+}
+
+/* 图片编辑菜单样式增强 */
+.image-edit-menu {
+    position: absolute;
+    top: -40px;
+    left: 0;
+    background: white;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    box-shadow: var(--shadow-elevation-4dp);
+    display: flex;
+    gap: 2px;
+    pointer-events: auto;
+    z-index: 1001;
+    padding: 4px;
+    animation: menuSlideIn 0.2s ease-out;
+}
+
+@keyframes menuSlideIn {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.image-edit-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    border-radius: 4px;
+    transition: all 0.2s ease;
+    color: #666;
+}
+
+.image-edit-btn:hover {
+    background: var(--google-grey-100);
+    color: #333;
+    transform: translateY(-1px);
 }
 
 .upload-icon {

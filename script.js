@@ -1535,6 +1535,10 @@ class VisualEditor {
         this.selectedImage = null;
         this.imageOverlay = null;
         this.contextMenu = null;
+        this.isImageEditActive = false; // 新增：图片编辑激活状态
+        this.globalClickHandler = null; // 新增：全局点击处理器
+        this.hasUnsavedChanges = false;
+        this.isSyncing = false;
         this.setupEditModeStyles();
     }
     
@@ -1652,6 +1656,9 @@ class VisualEditor {
     disableEditMode() {
         const previewPane = document.getElementById('previewPane');
         
+        // 退出图片编辑状态
+        this.deactivateImageEdit();
+        
         // 恢复JavaScript功能
         this.enablePreviewJS();
         
@@ -1704,6 +1711,12 @@ class VisualEditor {
         
         // 为图片添加高级编辑功能
         this.setupImageEditing();
+        
+        // 设置键盘快捷键
+        this.setupKeyboardShortcuts();
+        
+        // 在iframe中也设置visualEditor引用
+        this.previewDoc.defaultView.visualEditor = this;
         
         // 添加图片上传区域
         this.addImageUploadArea();
@@ -2361,17 +2374,50 @@ class VisualEditor {
     setupImageEditing() {
         const images = this.previewDoc.querySelectorAll('img');
         images.forEach(img => {
-            img.addEventListener('click', (e) => this.selectImage(e.target));
-            img.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
+            // 为现有图片设置编辑功能
+            this.setupImageEditingForElement(img);
         });
     }
     
     selectImage(img) {
-        // 移除之前的选择
-        this.hideImageOverlay();
+        // 如果已经在编辑同一张图片，不重复激活
+        if (this.isImageEditActive && this.selectedImage === img) {
+            return;
+        }
         
+        // 激活图片编辑状态
+        this.activateImageEdit(img);
+        console.log('图片进入编辑状态:', img.src);
+    }
+    
+    // 激活图片编辑状态
+    activateImageEdit(img) {
+        // 先退出之前的编辑状态
+        this.deactivateImageEdit();
+        
+        this.isImageEditActive = true;
         this.selectedImage = img;
         this.showImageOverlay(img);
+        
+        // 添加视觉反馈
+        img.classList.add('image-editing-active');
+        
+        // 添加全局点击监听器
+        this.addGlobalClickListener();
+    }
+    
+    // 退出图片编辑状态
+    deactivateImageEdit() {
+        if (this.selectedImage) {
+            this.selectedImage.classList.remove('image-editing-active');
+        }
+        
+        this.hideImageOverlay();
+        this.isImageEditActive = false;
+        this.selectedImage = null;
+        this.removeGlobalClickListener();
+        
+        console.log('退出图片编辑状态');
     }
     
     showImageOverlay(img) {
@@ -2410,12 +2456,27 @@ class VisualEditor {
     addImageEditMenu() {
         const menu = this.previewDoc.createElement('div');
         menu.className = 'image-edit-menu';
-        menu.innerHTML = `
-            <button class="image-edit-btn" onclick="visualEditor.replaceImage()">替换</button>
-            <button class="image-edit-btn" onclick="visualEditor.uploadNewImage()">上传</button>
-            <button class="image-edit-btn" onclick="visualEditor.deleteImage()">删除</button>
-            <button class="image-edit-btn" onclick="visualEditor.hideImageOverlay()">完成</button>
-        `;
+        
+        // 创建按钮并直接绑定事件监听器，而不是使用onclick
+        const buttons = [
+            { text: '替换', action: () => this.replaceImage() },
+            { text: '上传', action: () => this.uploadNewImage() },
+            { text: '删除', action: () => this.deleteImage() },
+            { text: '完成', action: () => this.deactivateImageEdit() }
+        ];
+        
+        buttons.forEach(buttonData => {
+            const button = this.previewDoc.createElement('button');
+            button.className = 'image-edit-btn';
+            button.textContent = buttonData.text;
+            button.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                buttonData.action();
+            });
+            menu.appendChild(button);
+        });
+        
         this.imageOverlay.appendChild(menu);
     }
     
@@ -2423,7 +2484,6 @@ class VisualEditor {
         if (this.imageOverlay && this.imageOverlay.parentNode) {
             this.imageOverlay.parentNode.removeChild(this.imageOverlay);
             this.imageOverlay = null;
-            this.selectedImage = null;
         }
     }
     
@@ -2431,40 +2491,47 @@ class VisualEditor {
         e.preventDefault();
         e.stopPropagation();
         
+        console.log('调整大小事件触发:', position);
+        
+        // 设置调整大小状态
+        document.body.classList.add('resizing-image');
+        document.body.style.cursor = this.getResizeCursor(position);
+        document.body.style.userSelect = 'none';
+        
+        // 简化坐标计算，直接使用iframe内的坐标
         const startX = e.clientX;
         const startY = e.clientY;
         const startWidth = this.selectedImage.offsetWidth;
         const startHeight = this.selectedImage.offsetHeight;
         const aspectRatio = startWidth / startHeight;
         
+        console.log('开始调整大小:', position, '初始尺寸:', startWidth, 'x', startHeight, '起始坐标:', startX, startY);
+        
         const onMouseMove = (moveEvent) => {
+            // 计算鼠标移动距离
             const deltaX = moveEvent.clientX - startX;
             const deltaY = moveEvent.clientY - startY;
             
             let newWidth, newHeight;
             
             switch (position) {
-                case 'se':
-                    newWidth = startWidth + deltaX;
-                    newHeight = newWidth / aspectRatio;
+                case 'se': // 右下角
+                    newWidth = Math.max(50, startWidth + deltaX);
                     break;
-                case 'sw':
-                    newWidth = startWidth - deltaX;
-                    newHeight = newWidth / aspectRatio;
+                case 'sw': // 左下角
+                    newWidth = Math.max(50, startWidth - deltaX);
                     break;
-                case 'ne':
-                    newWidth = startWidth + deltaX;
-                    newHeight = newWidth / aspectRatio;
+                case 'ne': // 右上角
+                    newWidth = Math.max(50, startWidth + deltaX);
                     break;
-                case 'nw':
-                    newWidth = startWidth - deltaX;
-                    newHeight = newWidth / aspectRatio;
+                case 'nw': // 左上角
+                    newWidth = Math.max(50, startWidth - deltaX);
                     break;
             }
             
-            // 限制最小尺寸
-            newWidth = Math.max(50, newWidth);
-            newHeight = Math.max(50, newHeight);
+            newHeight = newWidth / aspectRatio;
+            
+            console.log('调整大小:', position, 'delta:', deltaX, deltaY, '新尺寸:', newWidth, 'x', newHeight);
             
             // 应用新尺寸
             this.selectedImage.style.width = newWidth + 'px';
@@ -2475,15 +2542,121 @@ class VisualEditor {
         };
         
         const onMouseUp = () => {
+            // 移除iframe内的事件监听器
             this.previewDoc.removeEventListener('mousemove', onMouseMove);
             this.previewDoc.removeEventListener('mouseup', onMouseUp);
+            
+            // 恢复正常状态
+            document.body.classList.remove('resizing-image');
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            
+            console.log('完成尺寸调整');
+            
             // 标记为有未保存的更改
             this.hasUnsavedChanges = true;
             this.updateSaveButtonState();
         };
         
+        // 在iframe内监听事件以保持坐标系一致
         this.previewDoc.addEventListener('mousemove', onMouseMove);
         this.previewDoc.addEventListener('mouseup', onMouseUp);
+        
+        // 同时在主窗口监听，处理鼠标移出iframe的情况
+        const mainMouseMove = (moveEvent) => {
+            // 获取iframe位置
+            const iframe = document.getElementById('preview-frame');
+            if (!iframe) return;
+            
+            const iframeRect = iframe.getBoundingClientRect();
+            // 转换主窗口坐标到iframe坐标
+            const iframeX = moveEvent.clientX - iframeRect.left;
+            const iframeY = moveEvent.clientY - iframeRect.top;
+            
+            // 创建模拟的iframe事件
+            const mockEvent = { clientX: iframeX, clientY: iframeY };
+            onMouseMove(mockEvent);
+        };
+        
+        const mainMouseUp = () => {
+            document.removeEventListener('mousemove', mainMouseMove);
+            document.removeEventListener('mouseup', mainMouseUp);
+            onMouseUp();
+        };
+        
+        document.addEventListener('mousemove', mainMouseMove);
+        document.addEventListener('mouseup', mainMouseUp);
+    }
+    
+    getResizeCursor(position) {
+        const cursors = {
+            'nw': 'nw-resize',
+            'ne': 'ne-resize',
+            'sw': 'sw-resize',
+            'se': 'se-resize'
+        };
+        return cursors[position] || 'default';
+    }
+    
+    // 添加全局点击监听器
+    addGlobalClickListener() {
+        this.removeGlobalClickListener(); // 先移除旧的
+        
+        this.globalClickHandler = (e) => {
+            // 检查点击是否在编辑相关元素内
+            const isClickInsideEditArea = (
+                e.target === this.selectedImage ||
+                (this.imageOverlay && this.imageOverlay.contains(e.target)) ||
+                e.target.closest('.image-edit-overlay') ||
+                e.target.closest('.image-edit-menu')
+            );
+            
+            // 检查是否在调整大小状态
+            const isResizing = document.body.classList.contains('resizing-image');
+            
+            if (!isClickInsideEditArea && !isResizing) {
+                this.deactivateImageEdit();
+            }
+        };
+        
+        // 延迟添加，避免立即触发
+        setTimeout(() => {
+            // 监听主窗口点击
+            document.addEventListener('click', this.globalClickHandler, true);
+            
+            // 同时监听iframe内的点击
+            if (this.previewDoc) {
+                this.previewDoc.addEventListener('click', this.globalClickHandler, true);
+            }
+        }, 10);
+    }
+    
+    // 移除全局点击监听器
+    removeGlobalClickListener() {
+        if (this.globalClickHandler) {
+            document.removeEventListener('click', this.globalClickHandler, true);
+            if (this.previewDoc) {
+                this.previewDoc.removeEventListener('click', this.globalClickHandler, true);
+            }
+            this.globalClickHandler = null;
+        }
+    }
+    
+    // 添加键盘快捷键支持
+    setupKeyboardShortcuts() {
+        document.addEventListener('keydown', (e) => {
+            // ESC键退出图片编辑状态
+            if (e.key === 'Escape' && this.isImageEditActive) {
+                e.preventDefault();
+                this.deactivateImageEdit();
+            }
+            
+            // Delete键删除选中的图片
+            if (e.key === 'Delete' && this.isImageEditActive && this.selectedImage) {
+                e.preventDefault();
+                this.deleteImage();
+            }
+        });
     }
     
     updateOverlayPosition() {
@@ -2511,7 +2684,7 @@ class VisualEditor {
     deleteImage() {
         if (confirm('确定要删除这张图片吗？')) {
             this.selectedImage.remove();
-            this.hideImageOverlay();
+            this.deactivateImageEdit();
             // 标记为有未保存的更改
             this.hasUnsavedChanges = true;
             this.updateSaveButtonState();
@@ -2533,12 +2706,26 @@ class VisualEditor {
             display: block;
         `;
         
-        this.contextMenu.innerHTML = `
-            <div class="context-menu-item" onclick="visualEditor.replaceImage()">替换图片</div>
-            <div class="context-menu-item" onclick="visualEditor.uploadNewImage()">上传新图片</div>
-            <div class="context-menu-item" onclick="visualEditor.copyImage()">复制图片</div>
-            <div class="context-menu-item" onclick="visualEditor.deleteImage()">删除图片</div>
-        `;
+        // 创建菜单项并绑定事件监听器
+        const menuItems = [
+            { text: '替换图片', action: () => this.replaceImage() },
+            { text: '上传新图片', action: () => this.uploadNewImage() },
+            { text: '复制图片', action: () => this.copyImage() },
+            { text: '删除图片', action: () => this.deleteImage() }
+        ];
+        
+        menuItems.forEach(itemData => {
+            const item = this.previewDoc.createElement('div');
+            item.className = 'context-menu-item';
+            item.textContent = itemData.text;
+            item.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                this.hideContextMenu();
+                itemData.action();
+            });
+            this.contextMenu.appendChild(item);
+        });
         
         this.previewDoc.body.appendChild(this.contextMenu);
         
@@ -2580,70 +2767,114 @@ class VisualEditor {
     }
     
     async handleFileUpload(files) {
+        console.log('开始处理文件上传，文件数量:', files.length);
+        
         for (const file of files) {
+            console.log('处理文件:', file.name, '类型:', file.type, '大小:', file.size);
+            
             if (file.type.startsWith('image/')) {
                 try {
+                    console.log('开始上传图片:', file.name);
                     const imageUrl = await this.uploadImageToServer(file);
+                    console.log('图片上传成功，URL:', imageUrl);
                     this.insertImage(imageUrl);
+                    console.log('图片已插入到页面');
                 } catch (error) {
                     console.error('图片上传失败:', error);
-                    alert('图片上传失败，请重试');
+                    console.error('错误详情:', error.message, error.stack);
+                    alert(`图片上传失败：${error.message}`);
                 }
+            } else {
+                console.warn('跳过非图片文件:', file.name, file.type);
             }
         }
     }
     
     async uploadImageToServer(file) {
-        // 显示上传前提醒
-        const proceed = await this.showUploadConfirmation(file);
-        if (!proceed) {
-            throw new Error('用户取消上传');
-        }
-        
-        // 创建FormData
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('type', 'image');
-        
-        // 获取验证码（如果需要）
-        const captchaResponse = await fetch('/api/captcha');
-        const captchaData = await captchaResponse.json();
-        
-        const captchaAnswer = prompt(`请回答验证码：${captchaData.question}`);
-        if (!captchaAnswer) {
-            throw new Error('需要验证码才能上传');
-        }
-        
-        formData.append('captchaSessionId', captchaData.sessionId);
-        formData.append('captchaAnswer', captchaAnswer);
-        
-        // 显示上传进度
-        const progressNotification = this.showUploadProgress();
+        console.log('开始上传图片到服务器:', file.name);
         
         try {
-            // 上传到服务器
-            const response = await fetch('/api/upload', {
-                method: 'POST',
-                body: formData
-            });
+            // 显示上传前提醒
+            console.log('显示上传确认对话框');
+            const proceed = await this.showUploadConfirmation(file);
+            console.log('用户确认结果:', proceed);
             
-            if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.message || '上传失败');
+            if (!proceed) {
+                throw new Error('用户取消上传');
             }
             
-            const result = await response.json();
+            // 创建FormData
+            console.log('创建FormData');
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('type', 'image');
+            console.log('FormData创建完成');
             
-            // 隐藏进度通知
-            progressNotification.remove();
+            // 获取验证码（如果需要）
+            console.log('获取验证码');
+            const captchaResponse = await fetch('/api/captcha');
+            if (!captchaResponse.ok) {
+                throw new Error('获取验证码失败');
+            }
+            const captchaData = await captchaResponse.json();
+            console.log('验证码数据:', captchaData);
             
-            // 显示上传成功通知
-            this.showUploadSuccess(result);
+            const captchaAnswer = prompt(`请回答验证码：${captchaData.question}`);
+            console.log('用户输入验证码:', captchaAnswer);
             
-            return result.url || result.previewUrl;
+            if (!captchaAnswer) {
+                throw new Error('需要验证码才能上传');
+            }
+            
+            formData.append('captchaSessionId', captchaData.sessionId);
+            formData.append('captchaAnswer', captchaAnswer);
+            
+            // 显示上传进度
+            console.log('显示上传进度');
+            const progressNotification = this.showUploadProgress();
+            
+            try {
+                // 上传到服务器
+                console.log('开始发送上传请求');
+                const response = await fetch('/api/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                console.log('上传响应状态:', response.status, response.statusText);
+                
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error('上传失败响应:', errorText);
+                    let errorData;
+                    try {
+                        errorData = JSON.parse(errorText);
+                    } catch (e) {
+                        errorData = { message: errorText };
+                    }
+                    throw new Error(errorData.message || `HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const result = await response.json();
+                console.log('上传成功响应:', result);
+                
+                // 隐藏进度通知
+                progressNotification.remove();
+                
+                // 显示上传成功通知
+                this.showUploadSuccess(result);
+                
+                const imageUrl = result.url || result.previewUrl;
+                console.log('返回图片URL:', imageUrl);
+                return imageUrl;
+            } catch (error) {
+                console.error('上传请求过程中出错:', error);
+                // 隐藏进度通知
+                progressNotification.remove();
+                throw error;
+            }
         } catch (error) {
-            // 隐藏进度通知
-            progressNotification.remove();
+            console.error('uploadImageToServer整体错误:', error);
             throw error;
         }
     }
@@ -2851,16 +3082,38 @@ class VisualEditor {
             uploadArea.parentNode.insertBefore(img, uploadArea);
         }
         
-        // 设置图片编辑功能
-        img.addEventListener('click', (e) => this.selectImage(e.target));
-        img.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
-        img.setAttribute('draggable', 'true');
-        img.addEventListener('dragstart', (e) => this.handleDragStart(e));
-        img.addEventListener('dragend', (e) => this.handleDragEnd(e));
+        // 设置完整的图片编辑功能
+        this.setupImageEditingForElement(img);
         
         // 标记为有未保存的更改
         this.hasUnsavedChanges = true;
         this.updateSaveButtonState();
+    }
+    
+    // 为单个图片元素设置完整的编辑功能
+    setupImageEditingForElement(img) {
+        // 设置可编辑属性
+        img.setAttribute('data-editable', 'image');
+        
+        // 添加点击选择功能
+        img.addEventListener('click', (e) => this.selectImage(e.target));
+        
+        // 添加双击快速替换功能
+        img.addEventListener('dblclick', (e) => {
+            e.preventDefault();
+            this.activateImageEdit(img);
+            setTimeout(() => this.replaceImage(), 100);
+        });
+        
+        // 添加右键菜单功能
+        img.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
+        
+        // 设置拖拽功能
+        img.setAttribute('draggable', 'true');
+        img.addEventListener('dragstart', (e) => this.handleDragStart(e));
+        img.addEventListener('dragend', (e) => this.handleDragEnd(e));
+        
+        console.log('已为图片设置完整编辑功能:', img.src);
     }
     
     uploadNewImage() {
@@ -2868,13 +3121,17 @@ class VisualEditor {
     }
     
     showUploadDialog() {
+        console.log('显示上传对话框');
         this.createUploadDialog();
     }
     
     createUploadDialog() {
+        console.log('创建上传对话框');
+        
         // 移除之前的对话框（如果存在）
         const existingDialog = document.querySelector('.upload-dialog-overlay');
         if (existingDialog) {
+            console.log('移除已存在的对话框');
             existingDialog.remove();
         }
         
@@ -2916,8 +3173,12 @@ class VisualEditor {
         dialogOverlay.appendChild(dialogContent);
         document.body.appendChild(dialogOverlay);
         
+        console.log('上传对话框已添加到页面');
+        
         // 绑定事件
         this.bindUploadDialogEvents(dialogOverlay);
+        
+        console.log('上传对话框事件绑定完成');
     }
     
     bindUploadDialogEvents(dialogOverlay) {
@@ -2970,9 +3231,17 @@ class VisualEditor {
         
         // 确认上传按钮
         confirmBtn.addEventListener('click', async () => {
+            console.log('确认上传按钮被点击');
+            console.log('选择的文件:', selectedFiles);
+            console.log('文件数量:', selectedFiles ? selectedFiles.length : 0);
+            
             if (selectedFiles && selectedFiles.length > 0) {
+                console.log('开始处理上传');
                 this.closeUploadDialog(dialogOverlay);
                 await this.handleFileUpload(selectedFiles);
+            } else {
+                console.warn('没有选择文件或文件列表为空');
+                alert('请先选择要上传的图片文件');
             }
         });
         
@@ -3026,9 +3295,8 @@ class VisualEditor {
             const newImg = this.selectedImage.cloneNode(true);
             this.selectedImage.parentNode.insertBefore(newImg, this.selectedImage.nextSibling);
             
-            // 为新图片添加事件监听
-            newImg.addEventListener('click', (e) => this.selectImage(e.target));
-            newImg.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
+            // 为新图片设置完整的编辑功能
+            this.setupImageEditingForElement(newImg);
             
             // 标记为有未保存的更改
             this.hasUnsavedChanges = true;
