@@ -2557,45 +2557,25 @@ class VisualEditor {
     
     // === 图片上传功能实现 ===
     addImageUploadArea() {
+        // 检查是否已经存在上传区域
+        const existingUploadArea = this.previewDoc.querySelector('.image-upload-area');
+        if (existingUploadArea) {
+            return; // 已存在，不重复创建
+        }
+        
         const uploadArea = this.previewDoc.createElement('div');
         uploadArea.className = 'image-upload-area';
+        uploadArea.style.display = 'none'; // 默认隐藏，因为现在使用工具栏按钮
         uploadArea.innerHTML = `
             <div class="upload-icon">📁</div>
             <div class="upload-text">
-                点击或拖拽图片到这里上传<br>
+                点击工具栏的📷按钮上传图片<br>
                 <small>支持 JPG, PNG, GIF, WebP 格式，最大5MB</small><br>
                 <small style="color: #f56565;">⚠️ 图片将在24小时后自动删除</small>
             </div>
-            <input type="file" accept="image/*" multiple>
         `;
         
-        const fileInput = uploadArea.querySelector('input[type="file"]');
-        
-        // 点击上传
-        uploadArea.addEventListener('click', () => fileInput.click());
-        
-        // 文件选择上传
-        fileInput.addEventListener('change', (e) => {
-            this.handleFileUpload(e.target.files);
-        });
-        
-        // 拖拽上传
-        uploadArea.addEventListener('dragover', (e) => {
-            e.preventDefault();
-            uploadArea.classList.add('drag-over');
-        });
-        
-        uploadArea.addEventListener('dragleave', () => {
-            uploadArea.classList.remove('drag-over');
-        });
-        
-        uploadArea.addEventListener('drop', (e) => {
-            e.preventDefault();
-            uploadArea.classList.remove('drag-over');
-            this.handleFileUpload(e.dataTransfer.files);
-        });
-        
-        // 添加到页面底部
+        // 添加到页面底部（隐藏状态）
         this.previewDoc.body.appendChild(uploadArea);
     }
     
@@ -2884,15 +2864,161 @@ class VisualEditor {
     }
     
     uploadNewImage() {
-        const fileInput = this.previewDoc.createElement('input');
-        fileInput.type = 'file';
-        fileInput.accept = 'image/*';
+        this.showUploadDialog();
+    }
+    
+    showUploadDialog() {
+        this.createUploadDialog();
+    }
+    
+    createUploadDialog() {
+        // 移除之前的对话框（如果存在）
+        const existingDialog = document.querySelector('.upload-dialog-overlay');
+        if (existingDialog) {
+            existingDialog.remove();
+        }
+        
+        // 创建对话框覆盖层
+        const dialogOverlay = document.createElement('div');
+        dialogOverlay.className = 'upload-dialog-overlay';
+        
+        // 创建对话框内容
+        const dialogContent = document.createElement('div');
+        dialogContent.className = 'upload-dialog-content';
+        dialogContent.innerHTML = `
+            <div class="upload-dialog-header">
+                <h3>📷 上传图片</h3>
+                <button class="upload-dialog-close">&times;</button>
+            </div>
+            <div class="upload-dialog-body">
+                <div class="upload-info">
+                    <div class="upload-icon">📁</div>
+                    <div class="upload-text">
+                        <p><strong>点击或拖拽图片到这里上传</strong></p>
+                        <p><small>支持 JPG, PNG, GIF, WebP 格式，最大5MB</small></p>
+                        <p><small style="color: #f56565;">⚠️ 图片将在24小时后自动删除</small></p>
+                    </div>
+                </div>
+                <div class="upload-area-dialog">
+                    <input type="file" accept="image/*" multiple id="dialogFileInput">
+                    <div class="upload-drop-zone">
+                        <span class="material-icons" style="font-size: 48px; color: #ccc;">cloud_upload</span>
+                        <p>点击此处选择文件或拖拽文件到此区域</p>
+                    </div>
+                </div>
+            </div>
+            <div class="upload-dialog-footer">
+                <button class="material-button" id="cancelUpload">取消</button>
+                <button class="material-button raised" id="confirmUpload">确认上传</button>
+            </div>
+        `;
+        
+        dialogOverlay.appendChild(dialogContent);
+        document.body.appendChild(dialogOverlay);
+        
+        // 绑定事件
+        this.bindUploadDialogEvents(dialogOverlay);
+    }
+    
+    bindUploadDialogEvents(dialogOverlay) {
+        const fileInput = dialogOverlay.querySelector('#dialogFileInput');
+        const dropZone = dialogOverlay.querySelector('.upload-drop-zone');
+        const cancelBtn = dialogOverlay.querySelector('#cancelUpload');
+        const confirmBtn = dialogOverlay.querySelector('#confirmUpload');
+        const closeBtn = dialogOverlay.querySelector('.upload-dialog-close');
+        
+        // 选择的文件
+        let selectedFiles = null;
+        
+        // 文件选择
         fileInput.addEventListener('change', (e) => {
-            if (e.target.files.length > 0) {
-                this.handleFileUpload(e.target.files);
+            selectedFiles = e.target.files;
+            this.updateUploadDialogUI(dialogOverlay, selectedFiles);
+        });
+        
+        // 点击上传区域选择文件
+        dropZone.addEventListener('click', () => {
+            fileInput.click();
+        });
+        
+        // 拖拽功能
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('drag-over');
+        });
+        
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('drag-over');
+        });
+        
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('drag-over');
+            selectedFiles = e.dataTransfer.files;
+            this.updateUploadDialogUI(dialogOverlay, selectedFiles);
+        });
+        
+        // 取消按钮
+        cancelBtn.addEventListener('click', () => {
+            this.closeUploadDialog(dialogOverlay);
+        });
+        
+        // 关闭按钮
+        closeBtn.addEventListener('click', () => {
+            this.closeUploadDialog(dialogOverlay);
+        });
+        
+        // 确认上传按钮
+        confirmBtn.addEventListener('click', async () => {
+            if (selectedFiles && selectedFiles.length > 0) {
+                this.closeUploadDialog(dialogOverlay);
+                await this.handleFileUpload(selectedFiles);
             }
         });
-        fileInput.click();
+        
+        // 点击覆盖层外部关闭
+        dialogOverlay.addEventListener('click', (e) => {
+            if (e.target === dialogOverlay) {
+                this.closeUploadDialog(dialogOverlay);
+            }
+        });
+        
+        // ESC键关闭
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                this.closeUploadDialog(dialogOverlay);
+            }
+        });
+    }
+    
+    updateUploadDialogUI(dialogOverlay, files) {
+        const dropZone = dialogOverlay.querySelector('.upload-drop-zone');
+        const confirmBtn = dialogOverlay.querySelector('#confirmUpload');
+        
+        if (files && files.length > 0) {
+            const fileNames = Array.from(files).map(f => f.name).join(', ');
+            dropZone.innerHTML = `
+                <span class="material-icons" style="font-size: 48px; color: #4CAF50;">check_circle</span>
+                <p><strong>已选择 ${files.length} 个文件：</strong></p>
+                <p style="color: #666; word-break: break-all;">${fileNames}</p>
+                <p><small>点击"确认上传"开始上传</small></p>
+            `;
+            confirmBtn.disabled = false;
+            confirmBtn.style.opacity = '1';
+        } else {
+            dropZone.innerHTML = `
+                <span class="material-icons" style="font-size: 48px; color: #ccc;">cloud_upload</span>
+                <p>点击此处选择文件或拖拽文件到此区域</p>
+            `;
+            confirmBtn.disabled = true;
+            confirmBtn.style.opacity = '0.5';
+        }
+    }
+    
+    closeUploadDialog(dialogOverlay) {
+        if (dialogOverlay && dialogOverlay.parentNode) {
+            dialogOverlay.remove();
+        }
     }
     
     copyImage() {
