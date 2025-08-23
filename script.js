@@ -2460,6 +2460,7 @@ class VisualEditor {
         // 创建按钮并直接绑定事件监听器，而不是使用onclick
         const buttons = [
             { text: '替换', action: () => this.replaceImage() },
+            { text: '缩放', action: () => this.showScaleDialog() },
             { text: '上传', action: () => this.uploadNewImage() },
             { text: '删除', action: () => this.deleteImage() },
             { text: '完成', action: () => this.deactivateImageEdit() }
@@ -2608,7 +2609,9 @@ class VisualEditor {
                 e.target === this.selectedImage ||
                 (this.imageOverlay && this.imageOverlay.contains(e.target)) ||
                 e.target.closest('.image-edit-overlay') ||
-                e.target.closest('.image-edit-menu')
+                e.target.closest('.image-edit-menu') ||
+                e.target.closest('.scale-dialog-overlay') ||
+                e.target.closest('.upload-dialog-overlay')
             );
             
             // 检查是否在调整大小状态
@@ -3288,6 +3291,391 @@ class VisualEditor {
         if (dialogOverlay && dialogOverlay.parentNode) {
             dialogOverlay.remove();
         }
+    }
+    
+    // === 图片缩放功能实现 ===
+    showScaleDialog() {
+        console.log('显示图片缩放对话框');
+        this.createScaleDialog();
+    }
+    
+    createScaleDialog() {
+        console.log('创建缩放对话框');
+        
+        // 确保有选中的图片
+        if (!this.selectedImage) {
+            console.error('没有选中的图片，无法创建缩放对话框');
+            return;
+        }
+        
+        // 移除之前的对话框（如果存在）
+        const existingDialog = document.querySelector('.scale-dialog-overlay');
+        if (existingDialog) {
+            console.log('移除已存在的缩放对话框');
+            existingDialog.remove();
+        }
+        
+        // 保存当前编辑图片的引用和原始尺寸
+        this.scaleTargetImage = this.selectedImage;
+        this.originalWidth = this.selectedImage.offsetWidth;
+        this.originalHeight = this.selectedImage.offsetHeight;
+        this.originalAspectRatio = this.originalWidth / this.originalHeight;
+        
+        // 创建对话框覆盖层
+        const dialogOverlay = document.createElement('div');
+        dialogOverlay.className = 'scale-dialog-overlay';
+        
+        // 创建对话框内容
+        const dialogContent = document.createElement('div');
+        dialogContent.className = 'scale-dialog-content';
+        dialogContent.innerHTML = this.generateScaleDialogHTML();
+        
+        dialogOverlay.appendChild(dialogContent);
+        document.body.appendChild(dialogOverlay);
+        
+        console.log('缩放对话框已添加到页面');
+        
+        // 绑定事件
+        this.bindScaleDialogEvents(dialogOverlay);
+        
+        console.log('缩放对话框事件绑定完成');
+    }
+    
+    generateScaleDialogHTML() {
+        return `
+            <div class="scale-dialog-header">
+                <h3>🖼️ 图片缩放设置</h3>
+                <button class="scale-dialog-close">&times;</button>
+            </div>
+            <div class="scale-dialog-body">
+                <div class="current-size-info">
+                    <p><strong>当前尺寸:</strong> <span id="currentSize">${this.originalWidth} × ${this.originalHeight} px</span></p>
+                </div>
+                
+                <div class="preset-scale-section">
+                    <h4>📊 快速比例</h4>
+                    <div class="preset-scale-grid" id="presetScaleGrid">
+                        <button class="preset-scale-btn" data-scale="0.25">25%</button>
+                        <button class="preset-scale-btn" data-scale="0.5">50%</button>
+                        <button class="preset-scale-btn" data-scale="0.75">75%</button>
+                        <button class="preset-scale-btn active" data-scale="1.0">100%</button>
+                        <button class="preset-scale-btn" data-scale="1.25">125%</button>
+                        <button class="preset-scale-btn" data-scale="1.5">150%</button>
+                        <button class="preset-scale-btn" data-scale="2.0">200%</button>
+                        <button class="preset-scale-btn" data-scale="3.0">300%</button>
+                    </div>
+                </div>
+                
+                <div class="slider-scale-section">
+                    <h4>📏 自定义比例</h4>
+                    <div class="scale-slider-container">
+                        <input type="range" id="scaleSlider" class="scale-slider" 
+                               min="0.1" max="5.0" step="0.05" value="1.0">
+                        <div class="slider-labels">
+                            <span>10%</span>
+                            <span id="sliderValue">100%</span>
+                            <span>500%</span>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="size-input-section">
+                    <h4>📐 精确尺寸</h4>
+                    <div class="size-input-group">
+                        <label>宽度:</label>
+                        <input type="number" id="widthInput" class="size-input" 
+                               value="${this.originalWidth}" min="10" max="2000">
+                        <span>px</span>
+                        
+                        <label>高度:</label>
+                        <input type="number" id="heightInput" class="size-input" 
+                               value="${this.originalHeight}" min="10" max="2000">
+                        <span>px</span>
+                        
+                        <label class="aspect-ratio-toggle">
+                            <input type="checkbox" id="aspectRatioLock" checked>
+                            🔗 保持比例
+                        </label>
+                    </div>
+                </div>
+                
+                <div class="new-size-info">
+                    <p><strong>新尺寸:</strong> <span id="newSize">${this.originalWidth} × ${this.originalHeight} px</span></p>
+                </div>
+            </div>
+            <div class="scale-dialog-footer">
+                <button class="material-button" id="cancelScale">取消</button>
+                <button class="material-button raised" id="confirmScale">确定</button>
+            </div>
+        `;
+    }
+    
+    bindScaleDialogEvents(dialogOverlay) {
+        // 获取各种控件
+        const presetButtons = dialogOverlay.querySelectorAll('.preset-scale-btn');
+        const scaleSlider = dialogOverlay.querySelector('#scaleSlider');
+        const sliderValue = dialogOverlay.querySelector('#sliderValue');
+        const widthInput = dialogOverlay.querySelector('#widthInput');
+        const heightInput = dialogOverlay.querySelector('#heightInput');
+        const aspectRatioLock = dialogOverlay.querySelector('#aspectRatioLock');
+        const cancelBtn = dialogOverlay.querySelector('#cancelScale');
+        const confirmBtn = dialogOverlay.querySelector('#confirmScale');
+        const closeBtn = dialogOverlay.querySelector('.scale-dialog-close');
+        
+        // 预设比例按钮事件
+        presetButtons.forEach(button => {
+            button.addEventListener('click', () => {
+                const scale = parseFloat(button.dataset.scale);
+                this.handlePresetScale(scale);
+                this.updateActivePreset(button);
+            });
+        });
+        
+        // 滑块事件
+        scaleSlider.addEventListener('input', (e) => {
+            const scale = parseFloat(e.target.value);
+            this.handleSliderChange(scale);
+            sliderValue.textContent = Math.round(scale * 100) + '%';
+        });
+        
+        // 尺寸输入事件
+        widthInput.addEventListener('input', (e) => {
+            this.handleSizeInput('width', e.target.value);
+        });
+        
+        heightInput.addEventListener('input', (e) => {
+            this.handleSizeInput('height', e.target.value);
+        });
+        
+        // 比例锁定切换
+        aspectRatioLock.addEventListener('change', () => {
+            console.log('比例锁定状态:', aspectRatioLock.checked);
+        });
+        
+        // 取消按钮
+        cancelBtn.addEventListener('click', () => {
+            this.cancelScale();
+        });
+        
+        // 确认按钮
+        confirmBtn.addEventListener('click', () => {
+            this.confirmScale();
+        });
+        
+        // 关闭按钮
+        closeBtn.addEventListener('click', () => {
+            this.cancelScale();
+        });
+        
+        // 点击外部关闭
+        dialogOverlay.addEventListener('click', (e) => {
+            if (e.target === dialogOverlay) {
+                this.cancelScale();
+            }
+        });
+        
+        // ESC键关闭 - 使用绑定的函数引用，便于后续移除
+        this.scaleDialogKeyHandler = (e) => {
+            if (e.key === 'Escape') {
+                this.cancelScale();
+            }
+        };
+        document.addEventListener('keydown', this.scaleDialogKeyHandler);
+    }
+    
+    handlePresetScale(scale) {
+        console.log('处理预设比例:', scale);
+        
+        const newWidth = Math.round(this.originalWidth * scale);
+        const newHeight = Math.round(this.originalHeight * scale);
+        
+        this.updateScalePreview(newWidth, newHeight);
+        this.updateSliderPosition(scale);
+        this.updateSizeInputs(newWidth, newHeight);
+    }
+    
+    handleSliderChange(scale) {
+        console.log('处理滑块变化:', scale);
+        
+        const newWidth = Math.round(this.originalWidth * scale);
+        const newHeight = Math.round(this.originalHeight * scale);
+        
+        this.updateScalePreview(newWidth, newHeight);
+        this.updatePresetSelection(scale);
+        this.updateSizeInputs(newWidth, newHeight);
+    }
+    
+    handleSizeInput(dimension, value) {
+        console.log('处理尺寸输入:', dimension, value);
+        
+        const aspectRatioLock = document.querySelector('#aspectRatioLock');
+        const isLocked = aspectRatioLock ? aspectRatioLock.checked : true;
+        
+        let newWidth, newHeight;
+        
+        if (dimension === 'width') {
+            newWidth = parseInt(value) || this.originalWidth;
+            newHeight = isLocked 
+                ? Math.round(newWidth / this.originalAspectRatio) 
+                : this.scaleTargetImage.offsetHeight;
+        } else {
+            newHeight = parseInt(value) || this.originalHeight;
+            newWidth = isLocked 
+                ? Math.round(newHeight * this.originalAspectRatio) 
+                : this.scaleTargetImage.offsetWidth;
+        }
+        
+        this.updateScalePreview(newWidth, newHeight);
+        this.updateSliderAndPresets(newWidth, newHeight);
+        
+        // 如果锁定比例，更新另一个输入框
+        if (isLocked) {
+            if (dimension === 'width') {
+                const heightInput = document.querySelector('#heightInput');
+                if (heightInput) heightInput.value = newHeight;
+            } else {
+                const widthInput = document.querySelector('#widthInput');
+                if (widthInput) widthInput.value = newWidth;
+            }
+        }
+    }
+    
+    updateScalePreview(width, height) {
+        // 确保目标图片存在
+        if (!this.scaleTargetImage) {
+            console.error('缩放目标图片不存在');
+            return;
+        }
+        
+        // 临时应用新尺寸（不保存）
+        this.scaleTargetImage.style.width = width + 'px';
+        this.scaleTargetImage.style.height = height + 'px';
+        
+        // 更新覆盖层位置
+        this.updateOverlayPosition();
+        
+        // 更新界面显示
+        this.updateSizeDisplay(width, height);
+        
+        // 添加预览标识
+        this.scaleTargetImage.classList.add('scale-preview');
+        
+        console.log('预览尺寸更新:', width, 'x', height);
+    }
+    
+    updateSizeDisplay(width, height) {
+        const newSizeSpan = document.querySelector('#newSize');
+        if (newSizeSpan) {
+            newSizeSpan.textContent = `${width} × ${height} px`;
+        }
+    }
+    
+    updateSliderPosition(scale) {
+        const scaleSlider = document.querySelector('#scaleSlider');
+        const sliderValue = document.querySelector('#sliderValue');
+        if (scaleSlider) {
+            scaleSlider.value = scale;
+        }
+        if (sliderValue) {
+            sliderValue.textContent = Math.round(scale * 100) + '%';
+        }
+    }
+    
+    updateSizeInputs(width, height) {
+        const widthInput = document.querySelector('#widthInput');
+        const heightInput = document.querySelector('#heightInput');
+        if (widthInput) widthInput.value = width;
+        if (heightInput) heightInput.value = height;
+    }
+    
+    updateActivePreset(activeButton) {
+        const presetButtons = document.querySelectorAll('.preset-scale-btn');
+        presetButtons.forEach(btn => btn.classList.remove('active'));
+        activeButton.classList.add('active');
+    }
+    
+    updatePresetSelection(scale) {
+        const presetButtons = document.querySelectorAll('.preset-scale-btn');
+        presetButtons.forEach(btn => {
+            btn.classList.remove('active');
+            if (Math.abs(parseFloat(btn.dataset.scale) - scale) < 0.01) {
+                btn.classList.add('active');
+            }
+        });
+    }
+    
+    updateSliderAndPresets(width, height) {
+        const scale = width / this.originalWidth;
+        this.updateSliderPosition(scale);
+        this.updatePresetSelection(scale);
+    }
+    
+    confirmScale() {
+        console.log('确认图片缩放');
+        
+        // 确保目标图片存在
+        if (!this.scaleTargetImage) {
+            console.error('缩放目标图片不存在，无法确认缩放');
+            this.closeScaleDialog();
+            return;
+        }
+        
+        // 移除预览标识
+        this.scaleTargetImage.classList.remove('scale-preview');
+        
+        // 标记为有更改
+        this.hasUnsavedChanges = true;
+        this.updateSaveButtonState();
+        
+        // 关闭对话框
+        this.closeScaleDialog();
+        
+        console.log('图片缩放已确认，新尺寸:', this.scaleTargetImage.offsetWidth, 'x', this.scaleTargetImage.offsetHeight);
+    }
+    
+    cancelScale() {
+        console.log('取消图片缩放');
+        
+        // 确保目标图片存在
+        if (!this.scaleTargetImage) {
+            console.error('缩放目标图片不存在，无法取消缩放');
+            this.closeScaleDialog();
+            return;
+        }
+        
+        // 恢复原始尺寸
+        this.scaleTargetImage.style.width = this.originalWidth + 'px';
+        this.scaleTargetImage.style.height = this.originalHeight + 'px';
+        
+        // 移除预览标识
+        this.scaleTargetImage.classList.remove('scale-preview');
+        
+        // 更新覆盖层
+        this.updateOverlayPosition();
+        
+        // 关闭对话框
+        this.closeScaleDialog();
+        
+        console.log('图片缩放已取消，恢复原始尺寸:', this.originalWidth, 'x', this.originalHeight);
+    }
+    
+    closeScaleDialog() {
+        const dialog = document.querySelector('.scale-dialog-overlay');
+        if (dialog) {
+            // 移除ESC键监听器
+            document.removeEventListener('keydown', this.scaleDialogKeyHandler);
+            
+            // 移除对话框
+            dialog.remove();
+            
+            console.log('缩放对话框已关闭');
+        }
+        
+        // 清理缩放相关引用
+        this.scaleTargetImage = null;
+        this.originalWidth = null;
+        this.originalHeight = null;
+        this.originalAspectRatio = null;
     }
     
     copyImage() {
