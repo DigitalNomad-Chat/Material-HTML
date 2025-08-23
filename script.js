@@ -1761,7 +1761,9 @@ class VisualEditor {
         const newSrc = prompt('请输入新的图片URL:', e.target.src);
         if (newSrc && newSrc !== e.target.src) {
             e.target.src = newSrc;
-            this.syncToCode();
+            // 标记为有未保存的更改
+            this.hasUnsavedChanges = true;
+            this.updateSaveButtonState();
         }
     }
     
@@ -2203,7 +2205,9 @@ class VisualEditor {
         if (!this.previewDoc) return;
         
         this.previewDoc.execCommand(command, false, value);
-        this.syncToCode();
+        // 标记为有未保存的更改
+        this.hasUnsavedChanges = true;
+        this.updateSaveButtonState();
     }
     
     changeTextColor() {
@@ -2302,8 +2306,9 @@ class VisualEditor {
             dropTarget.parentNode.insertBefore(this.draggedElement, dropTarget);
         }
         
-        // 同步到代码
-        this.syncToCode();
+        // 标记为有未保存的更改
+        this.hasUnsavedChanges = true;
+        this.updateSaveButtonState();
         
         // 清理
         this.removeDragPlaceholder();
@@ -2472,7 +2477,9 @@ class VisualEditor {
         const onMouseUp = () => {
             this.previewDoc.removeEventListener('mousemove', onMouseMove);
             this.previewDoc.removeEventListener('mouseup', onMouseUp);
-            this.syncToCode();
+            // 标记为有未保存的更改
+            this.hasUnsavedChanges = true;
+            this.updateSaveButtonState();
         };
         
         this.previewDoc.addEventListener('mousemove', onMouseMove);
@@ -2495,7 +2502,9 @@ class VisualEditor {
         const newSrc = prompt('请输入新的图片URL:', this.selectedImage.src);
         if (newSrc && newSrc !== this.selectedImage.src) {
             this.selectedImage.src = newSrc;
-            this.syncToCode();
+            // 标记为有未保存的更改
+            this.hasUnsavedChanges = true;
+            this.updateSaveButtonState();
         }
     }
     
@@ -2503,7 +2512,9 @@ class VisualEditor {
         if (confirm('确定要删除这张图片吗？')) {
             this.selectedImage.remove();
             this.hideImageOverlay();
-            this.syncToCode();
+            // 标记为有未保存的更改
+            this.hasUnsavedChanges = true;
+            this.updateSaveButtonState();
         }
     }
     
@@ -2867,8 +2878,9 @@ class VisualEditor {
         img.addEventListener('dragstart', (e) => this.handleDragStart(e));
         img.addEventListener('dragend', (e) => this.handleDragEnd(e));
         
-        // 同步到代码
-        this.syncToCode();
+        // 标记为有未保存的更改
+        this.hasUnsavedChanges = true;
+        this.updateSaveButtonState();
     }
     
     uploadNewImage() {
@@ -2892,7 +2904,9 @@ class VisualEditor {
             newImg.addEventListener('click', (e) => this.selectImage(e.target));
             newImg.addEventListener('contextmenu', (e) => this.showImageContextMenu(e));
             
-            this.syncToCode();
+            // 标记为有未保存的更改
+            this.hasUnsavedChanges = true;
+            this.updateSaveButtonState();
         }
     }
     
@@ -2944,8 +2958,9 @@ class VisualEditor {
         // 聚焦到新元素
         element.focus();
         
-        // 同步到代码
-        this.syncToCode();
+        // 标记为有未保存的更改
+        this.hasUnsavedChanges = true;
+        this.updateSaveButtonState();
     }
 }
 
